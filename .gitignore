@@ -34,3 +34,6 @@ playwright-report/
 
 # PHPUnit
 .phpunit.result.cache
+
+# Internal plans: keep local, never commit (public repo)
+docs/plans/
