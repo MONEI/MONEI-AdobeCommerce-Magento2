@@ -597,6 +597,40 @@ class AgentContractTest extends TestCase
     }
 
     /**
+     * Plan Task 10 smoke finding. A quote whose street address the order would refuse (for example a Spanish address
+     * with no region) answers `no_shipping` with no options, so the agent fixes the address before the order. A
+     * coarse locality with no street still gets its options. Bug: the agent learns of a bad address only at order
+     * time, as `total_changed`; or every shipping estimate is refused.
+     *
+     * @dataProvider validatedAddresses
+     */
+    public function testAQuoteRefusesAStreetAddressTheOrderWouldRefuse(array $address, array $options, array $messages): void
+    {
+        $this->cart->shipping->rates = [['flatrate_flatrate', 'Flat Rate', 'Fixed', 5.0]];
+        $this->cart->shipping->errors = ['"regionId" is required. Enter and try again.'];
+
+        $quote = $this->catalog()->calculate($this->quote(['shippingAddress' => $address]), 1)['quote'];
+
+        $this->assertSame([$options, $messages], [$quote['shippingOptions'], $quote['messages']]);
+    }
+
+    public function validatedAddresses(): array
+    {
+        return [
+            'a street address' => [
+                ['street_address' => 'Calle Mayor 1', 'address_locality' => 'Madrid', 'postal_code' => '28013', 'address_country' => 'ES'],
+                [],
+                [['code' => 'no_shipping']],
+            ],
+            'a country and a postal code only' => [
+                ['postal_code' => '28013', 'address_country' => 'ES'],
+                [['id' => 'flatrate_flatrate', 'title' => 'Flat Rate - Fixed', 'amount' => 500]],
+                [],
+            ],
+        ];
+    }
+
+    /**
      * Contract tests 28 (quote part): JPY and JOD are refused by name, and a request in another currency than the
      * base currency gets `price_changed`. The answer stays in the base currency. Bug: a decimals check lets JOD (3
      * decimals) through, or the shop quotes base-currency amounts as if they were in the requested currency.

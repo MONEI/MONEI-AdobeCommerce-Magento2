@@ -38,6 +38,9 @@ class AgentCatalog
     /** v1.2 refuses these by name: the unit of their MONEI amounts is not settled */
     private const REFUSED_CURRENCIES = ['JPY', 'JOD'];
 
+    /** The name of a quote address with none: the order takes the buyer's name */
+    private const QUOTE_NAME = 'Agent Buyer';
+
     /**
      * @var QuoteFactory
      */
@@ -144,7 +147,9 @@ class AgentCatalog
                 self::walletAddress($request['shippingAddress'] ?? [], $request)
             );
             if (!$cart->isVirtual() && $shipTo !== '') {
-                $options = $this->collectShippingOptions($cart);
+                $options = self::isRefusedAddress($cart, $request['shippingAddress'])
+                    ? []
+                    : $this->collectShippingOptions($cart);
                 if ($options === []) {
                     $messages[] = ['code' => 'no_shipping'];
                 } elseif ($selected !== null && in_array($selected, array_column($options, 'id'), true)) {
@@ -364,6 +369,21 @@ class AgentCatalog
     }
 
     /**
+     * Check whether the order would refuse the shipping address, so the agent fixes it before the order
+     *
+     * Only an address with a street is the one the order ships to. A coarse locality (country, region, postal code)
+     * only asks for shipping options.
+     *
+     * @param Quote $cart
+     * @param array $address The request's UCP shipping address
+     * @return bool
+     */
+    private static function isRefusedAddress(Quote $cart, array $address): bool
+    {
+        return (string) ($address['street_address'] ?? '') !== '' && $cart->getShippingAddress()->validate() !== true;
+    }
+
+    /**
      * Map a UCP postal address to the wallet address that SetExpressAddressesOnQuote takes
      *
      * @param array $address A UCP v2026-08-25 postal address
@@ -378,7 +398,7 @@ class AgentCatalog
         $name = trim(($address['first_name'] ?? '') . ' ' . ($address['last_name'] ?? ''));
 
         return [
-            'name' => $name !== '' ? $name : ($request['buyer']['name'] ?? ''),
+            'name' => $name !== '' ? $name : ($request['buyer']['name'] ?? self::QUOTE_NAME),
             'email' => $request['buyer']['email'] ?? null,
             'phone' => $address['phone_number'] ?? $request['buyer']['phone'] ?? null,
             'address' => [
