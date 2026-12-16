@@ -135,6 +135,8 @@ class FakeLocks implements LockManagerInterface, OrderLockManagerInterface
     }
 
     /**
+     * Run the callback: only the invoice takes a payment lock, and nothing else holds one
+     *
      * @inheritDoc
      */
     public function executeWithPaymentLock(
@@ -143,7 +145,7 @@ class FakeLocks implements LockManagerInterface, OrderLockManagerInterface
         callable $callback,
         int $timeout = self::DEFAULT_LOCK_TIMEOUT
     ) {
-        throw new \LogicException('The agent order takes no payment lock.');
+        return $callback();
     }
 
     /**

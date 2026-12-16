@@ -4,16 +4,19 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Service\Agent\Fake;
 
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Address;
+use Magento\Sales\Model\Order\Item;
 use Magento\Sales\Model\Order\Payment;
 use ReflectionClass;
 use stdClass;
 
 /**
- * A sales order in an in-memory order table. A loaded copy shares the stored order's data, payment and comments, as
- * a fresh read of the database row would. Cancel and canCancel follow Magento's rules for the states the agent
- * order meets: no cancel of a held, cancelled, complete, closed or fully paid order.
+ * A sales order in an in-memory order table. A loaded copy shares the stored order's data, items, payment and
+ * comments, as a fresh read of the database row would. Cancel, hold and invoice follow Magento's rules for the states
+ * the agent order meets: no cancel of a held, cancelled, complete, closed or fully paid order; no hold of a
+ * cancelled, complete, closed or held order; no invoice of those or of a paid order.
  */
 class FakeOrder extends Order
 {
@@ -41,6 +44,11 @@ class FakeOrder extends Order
      * @var string[]
      */
     public array $comments = [];
+
+    /**
+     * @var Item[]
+     */
+    public array $items = [];
 
     /**
      * @var bool Magento's canCancel() is false for a reason the fake does not model (a payment review)
@@ -148,13 +156,100 @@ class FakeOrder extends Order
     }
 
     /**
-     * @inheritDoc
+     * Cancel, and release the items as Magento's cancel does
+     *
+     * @return $this
      */
     public function cancel()
     {
         if ($this->canCancel()) {
             $this->setState(self::STATE_CANCELED)->setStatus(self::STATE_CANCELED);
+            foreach ($this->items as $item) {
+                $item->setQtyCanceled($item->getQtyOrdered());
+            }
         }
+
+        return $this;
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function canHold()
+    {
+        return !in_array($this->getState(), [self::STATE_CANCELED, self::STATE_COMPLETE, self::STATE_CLOSED, self::STATE_HOLDED], true);
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function hold()
+    {
+        if (!$this->canHold()) {
+            throw new LocalizedException(__('A hold action is not available.'));
+        }
+        $this->setHoldBeforeState($this->getState())->setHoldBeforeStatus($this->getStatus());
+        $this->setState(self::STATE_HOLDED)->setStatus(self::STATE_HOLDED);
+
+        return $this;
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function canInvoice()
+    {
+        return !in_array($this->getState(), [self::STATE_CANCELED, self::STATE_COMPLETE, self::STATE_CLOSED, self::STATE_HOLDED], true)
+            && (float) $this->getBaseTotalDue() > 0.0;
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function hasInvoices()
+    {
+        return (int) $this->getData('fake_invoices') > 0;
+    }
+
+    /**
+     * Register an invoice of the whole total, as a captured invoice does
+     *
+     * @return void
+     */
+    public function invoice(): void
+    {
+        $this->setBaseTotalPaid($this->getBaseGrandTotal())->setData('fake_invoices', (int) $this->getData('fake_invoices') + 1);
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function getAllItems()
+    {
+        return $this->items;
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function getAllVisibleItems()
+    {
+        return $this->items;
+    }
+
+    /**
+     * Add an order line of a simple product
+     *
+     * @param int $productId
+     * @param float $qty
+     * @return $this
+     */
+    public function addLine(int $productId, float $qty): self
+    {
+        /** @var Item $item */
+        $item = (new ReflectionClass(Item::class))->newInstanceWithoutConstructor();
+        $item->setData(['item_id' => count($this->items) + 1, 'product_id' => $productId, 'sku' => 'sku-' . $productId, 'qty_ordered' => $qty]);
+        $this->items[] = $item;
 
         return $this;
     }
@@ -167,6 +262,16 @@ class FakeOrder extends Order
         $this->comments[] = (string) $comment;
 
         return $this;
+    }
+
+    /**
+     * The comments live in $comments
+     *
+     * @return array
+     */
+    public function getStatusHistories()
+    {
+        return [];
     }
 
     /**
@@ -196,6 +301,7 @@ class FakeOrder extends Order
     {
         $this->_data = &$stored->_data;
         $this->comments = &$stored->comments;
+        $this->items = &$stored->items;
         $this->payment = $stored->payment;
         $this->billing = $stored->billing;
         $this->shipping = $stored->shipping;

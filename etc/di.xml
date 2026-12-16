@@ -692,6 +692,8 @@
       <argument name="createVaultPayment" xsi:type="object">
         Monei\MoneiPayment\Service\Order\CreateVaultPayment
       </argument>
+      <!-- A proxy: most callbacks are not for agent orders, and AgentOrder pulls in the quote and catalog services -->
+      <argument name="agentOrder" xsi:type="object">Monei\MoneiPayment\Service\Agent\AgentOrder\Proxy</argument>
     </arguments>
   </type>
 

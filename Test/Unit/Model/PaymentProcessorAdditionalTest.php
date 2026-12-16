@@ -47,6 +47,7 @@ use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use PHPUnit\Framework\MockObject\MockObject;
+use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\NoAgentOrders;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -54,6 +55,8 @@ use PHPUnit\Framework\TestCase;
  */
 class PaymentProcessorAdditionalTest extends TestCase
 {
+    use NoAgentOrders;
+
     /**
      * @var PaymentProcessor
      */
@@ -197,7 +200,8 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->createVaultPayment,
             $this->paymentDtoFactory,
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
     }
 
@@ -290,7 +294,8 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->createVaultPayment,
             $this->paymentDtoFactory,
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         // Access the private method
@@ -481,7 +486,8 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->createVaultPayment,
             $customDtoFactory,
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this->expectException(LocalizedException::class);
@@ -577,7 +583,8 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->createVaultPayment,
             new PaymentDTOFactory(new StatusCodeHandler()),
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this->assertTrue($processor->processPaymentById($order, $paymentId));
@@ -619,7 +626,8 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->createVaultPayment,
             new PaymentDTOFactory(new StatusCodeHandler()),
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this->assertTrue($processor->processPaymentById($this->createMock(Order::class), 'af6029f80f5fc73a8ad2753eea0b1be0'));

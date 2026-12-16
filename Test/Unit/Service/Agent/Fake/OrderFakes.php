@@ -4,17 +4,30 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Service\Agent\Fake;
 
+use Magento\CatalogInventory\Api\StockConfigurationInterface;
+use Magento\CatalogInventory\Api\StockManagementInterface;
+use Magento\CatalogInventory\Api\StockStateInterface;
+use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\DB\Transaction;
+use Magento\Framework\DB\TransactionFactory;
+use Magento\Framework\Module\Manager as ModuleManager;
+use Magento\Framework\ObjectManagerInterface;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use Magento\Framework\Url;
 use Magento\Quote\Model\QuoteManagement;
 use Magento\Quote\Api\CartRepositoryInterface;
 use Magento\Quote\Model\Quote;
+use Magento\Sales\Api\InvoiceRepositoryInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Sales\Model\Order\Address as OrderAddress;
+use Magento\Sales\Model\Order\Email\Sender\InvoiceSender;
+use Magento\Sales\Model\Order\Email\Sender\OrderSender;
+use Magento\Sales\Model\Order\Invoice;
 use Magento\Sales\Model\OrderFactory;
+use Magento\Sales\Model\Service\InvoiceService as MagentoInvoiceService;
 use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\Api\PaymentsApi;
@@ -23,9 +36,16 @@ use Monei\Model\Payment;
 use Monei\Model\PaymentNextAction;
 use Monei\MoneiClient;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
+use Monei\MoneiPayment\Api\PaymentProcessingResultInterface;
+use Monei\MoneiPayment\Api\PaymentProcessorInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
+use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
 use Monei\MoneiPayment\Model\Config\MoneiBizumPaymentModuleConfig;
 use Monei\MoneiPayment\Model\Config\MoneiCardPaymentModuleConfig;
+use Monei\MoneiPayment\Model\Data\PaymentDTOFactory;
+use Monei\MoneiPayment\Model\PaymentProcessor;
+use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
+use Monei\MoneiPayment\Model\Service\StatusCodeHandler;
 use Monei\MoneiPayment\Service\Agent\AgentAttempts;
 use Monei\MoneiPayment\Service\Agent\AgentCatalog;
 use Monei\MoneiPayment\Service\Agent\AgentHandler;
@@ -33,7 +53,10 @@ use Monei\MoneiPayment\Service\Agent\AgentOrder;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
+use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
+use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
 use ReflectionClass;
 use RuntimeException;
 use stdClass;
@@ -43,6 +66,9 @@ use Throwable;
  * A real AgentOrder, with the real AgentAttempts, AgentCatalog and CreatePayment, over fake edges: the attempt table
  * (MemoryAttemptAdapter), the order table (FakeOrder), Magento's quote submit, the locks, the clock, the gateway
  * config and the MONEI SDK's PaymentsApi. Store view 1 is in test mode with EUR.
+ *
+ * The payment callback runs the real PaymentProcessor, InvoiceService and RestoredOrderStock over the same tables,
+ * with Magento's invoice, email and stock services faked.
  */
 trait OrderFakes
 {
@@ -116,6 +142,11 @@ trait OrderFakes
      * @var array[] The carts saved before submit: [is_active]
      */
     protected array $savedCarts = [];
+
+    /**
+     * @var string[] Increment IDs of the orders whose new-order email was sent
+     */
+    protected array $orderEmails = [];
 
     /**
      * Start with empty tables, free locks and both gateways on
@@ -212,6 +243,117 @@ trait OrderFakes
             new MoneiCardPaymentModuleConfig($config),
             new MoneiBizumPaymentModuleConfig($config),
             $logger
+        );
+    }
+
+    /**
+     * Send a verified MONEI payment callback for an order, as Callback.php hands it to the payment processor
+     *
+     * @param string $orderRef
+     * @param array $payment The callback body's fields that differ from a SUCCEEDED of 30.25 EUR in test mode for
+     *     attempt 1 of ucs_contract_test
+     * @param string $source PaymentProcessorInterface::SOURCE_CALLBACK, or SOURCE_FETCH for the return page
+     * @return PaymentProcessingResultInterface
+     */
+    protected function sendCallback(
+        string $orderRef,
+        array $payment = [],
+        string $source = PaymentProcessorInterface::SOURCE_CALLBACK
+    ): PaymentProcessingResultInterface {
+        $body = $payment + [
+            'id' => 'af6029f80f5fc73a8ad2753eea0b1be0',
+            'orderId' => $orderRef,
+            'amount' => 3025,
+            'currency' => 'EUR',
+            'status' => 'SUCCEEDED',
+            'livemode' => false,
+            'metadata' => ['agentCheckoutId' => 'ucs_contract_test', 'attempt' => 1, 'magento_store_id' => '1'],
+        ];
+
+        return $this->paymentProcessor()->process(
+            $orderRef,
+            $body['id'],
+            $body,
+            (int) $this->orderByRef($orderRef)->getEntityId(),
+            $source
+        );
+    }
+
+    /**
+     * Get the real PaymentProcessor over the order table, the locks and the real AgentOrder
+     *
+     * @return PaymentProcessor
+     */
+    protected function paymentProcessor(): PaymentProcessor
+    {
+        $orderFactory = $this->createMock(OrderFactory::class);
+        $orderFactory->method('create')->willReturnCallback(fn () => new FakeOrder($this->orderTable));
+        $orderRepository = $this->createMock(OrderRepositoryInterface::class);
+        $orderRepository->method('save')->willReturnArgument(0);
+        $moduleConfig = $this->createMock(MoneiPaymentModuleConfigInterface::class);
+        $moduleConfig->method('getConfirmedStatus')->willReturn('processing');
+        $moduleConfig->method('getPreAuthorizedStatus')->willReturn('pending_payment');
+        $moduleConfig->method('shouldSendOrderEmail')->willReturn(true);
+        $orderSender = $this->createMock(OrderSender::class);
+        $orderSender->method('send')->willReturnCallback(function ($order) {
+            $this->orderEmails[] = (string) $order->getIncrementId();
+            $order->setEmailSent(true);
+
+            return true;
+        });
+        // Magento's invoice of the whole order, captured: it pays the order.
+        $magentoInvoices = $this->createMock(MagentoInvoiceService::class);
+        $magentoInvoices->method('prepareInvoice')->willReturnCallback(function (FakeOrder $order) {
+            $invoice = $this->createMock(Invoice::class);
+            $invoice->method('getTotalQty')->willReturn(1.0);
+            $invoice->method('register')->willReturnCallback(function () use ($order, $invoice) {
+                $order->invoice();
+
+                return $invoice;
+            });
+
+            return $invoice;
+        });
+        $transactionFactory = $this->createMock(TransactionFactory::class);
+        $transactionFactory->method('create')->willReturn($this->createMock(Transaction::class));
+        $logger = $this->createMock(Logger::class);
+        $invoiceService = new InvoiceService(
+            $magentoInvoices,
+            $this->createMock(InvoiceRepositoryInterface::class),
+            $transactionFactory,
+            $this->createMock(InvoiceSender::class),
+            $this->locks,
+            $logger,
+            $moduleConfig
+        );
+        // No MSI, and the shop does not put cancelled items back in stock: the restore takes no stock.
+        $moduleManager = $this->createMock(ModuleManager::class);
+        $moduleManager->method('isEnabled')->willReturn(false);
+        $restoredStock = new RestoredOrderStock(
+            $moduleManager,
+            $this->createMock(ObjectManagerInterface::class),
+            $this->storeManager(),
+            $this->createMock(StockManagementInterface::class),
+            $this->createMock(StockConfigurationInterface::class),
+            $this->createMock(StockStateInterface::class)
+        );
+
+        return new PaymentProcessor(
+            $orderRepository,
+            $invoiceService,
+            $this->locks,
+            $logger,
+            $this->apiClient(\Monei\MoneiPayment\Model\Api\MoneiApiClient::class),
+            $moduleConfig,
+            $orderSender,
+            $this->createMock(SearchCriteriaBuilder::class),
+            $this->createMock(GetPaymentInterface::class),
+            $orderFactory,
+            $this->createMock(CreateVaultPayment::class),
+            new PaymentDTOFactory(new StatusCodeHandler()),
+            new PaymentAmountMatcher(),
+            $restoredStock,
+            $this->agentOrder()
         );
     }
 
@@ -362,9 +504,10 @@ trait OrderFakes
     /**
      * Get a MONEI API client whose SDK is the fake PaymentsApi
      *
+     * @param string $class The client class the caller takes
      * @return MoneiApiClient
      */
-    private function apiClient(): MoneiApiClient
+    private function apiClient(string $class = MoneiApiClient::class): MoneiApiClient
     {
         $payments = $this->createMock(PaymentsApi::class);
         $payments->method('create')->willReturnCallback(function ($request) {
@@ -390,7 +533,7 @@ trait OrderFakes
         });
         $client = $this->createMock(MoneiClient::class);
         $client->payments = $payments;
-        $apiClient = $this->createMock(MoneiApiClient::class);
+        $apiClient = $this->createMock($class);
         $apiClient->method('getMoneiSdk')->willReturnCallback(function () use ($client) {
             if ($this->hasNoKey) {
                 throw new LocalizedException(__('MONEI API key is not configured.'));
@@ -436,6 +579,13 @@ trait OrderFakes
                 'firstname', 'lastname', 'street', 'city', 'postcode', 'country_id', 'region', 'telephone',
             ])));
             $order->{$type} = $address;
+        }
+        foreach ($cart->getAllVisibleItems() as $item) {
+            $order->addLine((int) $item->getProductId(), (float) $item->getQty());
+        }
+        if (!$cart->isVirtual()) {
+            $order->setShippingMethod($cart->getShippingAddress()->getShippingMethod());
+            $order->setShippingDescription($cart->getShippingAddress()->getShippingDescription());
         }
         if ($this->submitFailure === 'after') {
             throw new RuntimeException('An observer of sales_model_service_quote_submit_success failed.');

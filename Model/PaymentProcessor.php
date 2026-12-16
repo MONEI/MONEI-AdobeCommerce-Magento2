@@ -34,6 +34,7 @@ use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
 use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
 use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
+use Monei\MoneiPayment\Service\Agent\AgentOrder;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use Exception;
@@ -115,6 +116,11 @@ class PaymentProcessor implements PaymentProcessorInterface
     private RestoredOrderStock $restoredOrderStock;
 
     /**
+     * @var AgentOrder
+     */
+    private AgentOrder $agentOrder;
+
+    /**
      * @param OrderRepositoryInterface $orderRepository
      * @param InvoiceService $invoiceService
      * @param LockManagerInterface $lockManager
@@ -129,6 +135,7 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param PaymentDTOFactory $paymentDtoFactory
      * @param PaymentAmountMatcher $paymentAmountMatcher
      * @param RestoredOrderStock $restoredOrderStock
+     * @param AgentOrder $agentOrder
      */
     public function __construct(
         OrderRepositoryInterface $orderRepository,
@@ -144,7 +151,8 @@ class PaymentProcessor implements PaymentProcessorInterface
         CreateVaultPayment $createVaultPayment,
         PaymentDTOFactory $paymentDtoFactory,
         PaymentAmountMatcher $paymentAmountMatcher,
-        RestoredOrderStock $restoredOrderStock
+        RestoredOrderStock $restoredOrderStock,
+        AgentOrder $agentOrder
     ) {
         $this->orderRepository = $orderRepository;
         $this->invoiceService = $invoiceService;
@@ -160,6 +168,7 @@ class PaymentProcessor implements PaymentProcessorInterface
         $this->paymentDtoFactory = $paymentDtoFactory;
         $this->paymentAmountMatcher = $paymentAmountMatcher;
         $this->restoredOrderStock = $restoredOrderStock;
+        $this->agentOrder = $agentOrder;
     }
 
     /**
@@ -169,7 +178,8 @@ class PaymentProcessor implements PaymentProcessorInterface
         string $orderId,
         string $paymentId,
         array $paymentData,
-        ?int $orderEntityId = null
+        ?int $orderEntityId = null,
+        string $source = self::SOURCE_FETCH
     ): PaymentProcessingResultInterface {
         try {
             // Increment IDs repeat across stores: an order the caller resolved is never looked up again.
@@ -190,7 +200,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             $payment = $this->paymentDtoFactory->createFromArray($paymentData);
 
             // Process the payment with locking
-            $result = $this->processPayment($order, $payment);
+            $result = $this->processPayment($order, $payment, $source);
 
             if ($result) {
                 return PaymentProcessingResult::createSuccess(
@@ -286,9 +296,10 @@ class PaymentProcessor implements PaymentProcessorInterface
      *
      * @param OrderInterface $order
      * @param PaymentDTO $payment
+     * @param string $source self::SOURCE_CALLBACK or self::SOURCE_FETCH
      * @return bool
      */
-    public function processPayment(OrderInterface $order, PaymentDTO $payment): bool
+    public function processPayment(OrderInterface $order, PaymentDTO $payment, string $source = self::SOURCE_FETCH): bool
     {
         $orderId = $order->getEntityId();
         $incrementId = $order->getIncrementId();
@@ -319,7 +330,7 @@ class PaymentProcessor implements PaymentProcessorInterface
                     return false;
                 }
 
-                return $this->doProcessPayment($freshOrder, $payment, $incrementId);
+                return $this->doProcessPayment($freshOrder, $payment, $incrementId, $source);
             } finally {
                 // Always release the lock
                 $this->lockManager->unlockOrder($incrementId);
@@ -398,9 +409,10 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param OrderInterface $order
      * @param PaymentDTO $payment
      * @param string $incrementId
+     * @param string $source
      * @return bool
      */
-    private function doProcessPayment(OrderInterface $order, PaymentDTO $payment, string $incrementId): bool
+    private function doProcessPayment(OrderInterface $order, PaymentDTO $payment, string $incrementId, string $source): bool
     {
         $paymentId = $payment->getId();
         $this->logger->info(sprintf(
@@ -409,6 +421,22 @@ class PaymentProcessor implements PaymentProcessorInterface
             $paymentId,
             $payment->getStatus()
         ));
+
+        // Contract v1.2: only the verified callback settles an agent order, never the buyer's return.
+        /** @var Order $order */
+        if ($source !== self::SOURCE_CALLBACK && $this->agentOrder->isAgentOrder($order)) {
+            $this->logger->info(sprintf(
+                '[Payment] Agent order %s left for its callback, payment %s, status: %s',
+                $incrementId,
+                $paymentId,
+                $payment->getStatus()
+            ));
+
+            return true;
+        }
+        if (!$this->agentOrder->onPayment($order, $payment)) {
+            return true;
+        }
 
         // Check if payment is successful
         if ($payment->isSucceeded()) {

@@ -166,7 +166,8 @@ class Callback implements CsrfAwareActionInterface, HttpPostActionInterface
                         $paymentDTO->getOrderId(),
                         $paymentDTO->getId(),
                         $paymentDTO->getRawData(),
-                        $decision['order']
+                        $decision['order'],
+                        PaymentProcessorInterface::SOURCE_CALLBACK
                     );
 
                     $this->logger->debug('[Callback] Payment processing result', [

@@ -21,6 +21,7 @@ use Magento\Framework\Translate\InlineInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
 use Magento\Tax\Helper\Data as TaxHelper;
+use Monei\MoneiPayment\Api\PaymentProcessorInterface;
 use Monei\MoneiPayment\Controller\Agent\Order;
 use Monei\MoneiPayment\Service\Agent\AgentCatalog;
 use Monei\MoneiPayment\Service\Agent\AgentHandlerInterface;
@@ -66,6 +67,7 @@ class AgentContractTest extends TestCase
     private const VECTOR_HEADER = 't=1796040000,v2=f65d31cc049dbc2628ef7cba521cd8218f9fbb2c0f68aeb4aba96e985a012106';
 
     private const PAYMENT_ID = 'af6029f80f5fc73a8ad2753eea0b1be0';
+    private const OTHER_PAYMENT_ID = 'bf6029f80f5fc73a8ad2753eea0b1be0';
 
     /** The contract's success literal for order 1234, before the callback paid it */
     private const UNPAID_1234 = '{"paymentId":"af6029f80f5fc73a8ad2753eea0b1be0","amount":3025,"currency":"EUR",'
@@ -1648,6 +1650,391 @@ class AgentContractTest extends TestCase
 
         $this->assertSame('{"error":"create_failed","code":"429","statusCode":"429"}', self::encode($retry));
         $this->assertSame('1235', $next['orderRef']);
+    }
+
+    /**
+     * Contract tests 12 and 13. A verified SUCCEEDED pays the agent order: one invoice, nothing due, and the replay
+     * answers `orderPaid: true`. A second SUCCEEDED changes nothing. Bug: the shop leaves an agent order unpaid, so
+     * the checkout never completes, or a repeated callback invoices twice.
+     */
+    public function testAVerifiedSucceededPaysTheAgentOrderOnce(): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+
+        $this->sendCallback('1234');
+        $this->sendCallback('1234');
+        $replay = $handler->order($this->orderRequest(), 1, 'test', true);
+
+        $order = $this->orderByRef('1234');
+        $this->assertSame(['processing', 0.0, 1], [$order->getState(), (float) $order->getBaseTotalDue(), $order->getData('fake_invoices')]);
+        $this->assertSame(str_replace('false', 'true', self::UNPAID_1234), self::encode($replay));
+    }
+
+    /**
+     * Contract tests 5 and 11, plan table 5 (link). A create whose answer was lost leaves the attempt `unknown`; its
+     * callback links the payment and pays the order, and the replay then answers that payment. Bug: a lost create
+     * answer leaves a paid checkout `unknown` until it expires.
+     */
+    public function testTheCallbackOfALostCreateLinksItsPayment(): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $this->createOutcomes = [new ApiException('[503] Service Unavailable', 503)];
+        $lost = $handler->order($this->orderRequest(), 1, 'test', true);
+
+        $this->sendCallback('1234');
+        $replay = $handler->order($this->orderRequest(), 1, 'test', true);
+
+        $this->assertSame('{"error":"unknown","orderRef":"1234"}', self::encode($lost));
+        $this->assertSame(str_replace('false', 'true', self::UNPAID_1234), self::encode($replay));
+        $this->assertCount(1, $this->creates);
+    }
+
+    /**
+     * Plan table 5 (checks first) and D19. Only the attempt's own payment changes the order: the same
+     * `agentCheckoutId`, the attempt as a number or a numeric string, the same mode, and the attempt's amount for a
+     * link. The signed path gives the metadata as an object. Bug: another payment for the same increment ID (the
+     * cause of a duplicate refusal) cancels or settles the order, or a real callback is ignored.
+     *
+     * @dataProvider callbacksOfALostCreate
+     */
+    public function testOnlyTheAttemptsOwnPaymentLinksAndChangesTheOrder(array $payment, array $expected): void
+    {
+        $this->sellTheTShirt();
+        $this->createOutcomes = [new ApiException('[503] Service Unavailable', 503)];
+        $this->handler()->order($this->orderRequest(), 1, 'test', true);
+
+        $this->sendCallback('1234', $payment + ['status' => 'PENDING']);
+
+        $this->assertSame($expected, [
+            $this->attemptRow(1)['result']['paymentId'] ?? null,
+            $this->orderByRef('1234')->getState(),
+        ]);
+    }
+
+    public function callbacksOfALostCreate(): array
+    {
+        return [
+            'the attempt as a numeric string' => [
+                ['metadata' => ['agentCheckoutId' => 'ucs_contract_test', 'attempt' => '1']],
+                [self::PAYMENT_ID, 'processing'],
+            ],
+            'the signed path, metadata as an object' => [
+                ['metadata' => (object) ['agentCheckoutId' => 'ucs_contract_test', 'attempt' => 1]],
+                [self::PAYMENT_ID, 'processing'],
+            ],
+            'another agent checkout\'s FAILED' => [
+                ['status' => 'FAILED', 'metadata' => ['agentCheckoutId' => 'ucs_other', 'attempt' => 1]],
+                [null, 'new'],
+            ],
+            'another attempt' => [['metadata' => ['agentCheckoutId' => 'ucs_contract_test', 'attempt' => 2]], [null, 'new']],
+            'a live payment' => [['livemode' => true], [null, 'new']],
+            'another amount' => [['amount' => 3000], [null, 'holded']],
+        ];
+    }
+
+    /**
+     * Contract tests 8, 13 and 22, plan D1. A FAILED callback closes the attempt before its order is cancelled, so
+     * the next attempt places a new order, not `order_cancelled`. Late FAILED and CANCELED callbacks of that attempt
+     * leave the next attempt's paid order paid by its own payment. Bug: a decline reads as a merchant cancel and the
+     * checkout fails, or a late failure overwrites a successful sale.
+     */
+    public function testAFailedAttemptLetsTheNextPayAndItsLateFailuresChangeNothing(): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $this->sendCallback('1234', ['status' => 'FAILED']);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'FAILED');
+        $this->createOutcomes = [$this->payment(self::OTHER_PAYMENT_ID)];
+
+        $next = $handler->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+        $this->sendCallback('1235', ['id' => self::OTHER_PAYMENT_ID, 'metadata' => self::metadata(2)]);
+        foreach (['FAILED', 'CANCELED'] as $late) {
+            $this->sendCallback('1234', ['status' => $late]);
+        }
+
+        $this->assertTrue($this->attemptRow(1)['result']['closed']);
+        $this->assertSame('1235', $next['orderRef'] ?? self::encode($next));
+        $paid = $this->orderByRef('1235');
+        $this->assertSame(
+            ['canceled', 'processing', self::OTHER_PAYMENT_ID],
+            [$this->orderByRef('1234')->getState(), $paid->getState(), $paid->getData('monei_payment_id')]
+        );
+    }
+
+    /**
+     * Plan P131 (double success). Attempt 1 (an unconfirmed card PENDING) is closed and its order cancelled; attempt
+     * 2 pays; then attempt 1's payment succeeds. Its order stays cancelled, not restored or invoiced, with a note to
+     * refund it. Bug: two paid orders for one checkout, or a silent no-op that hides the buyer's second charge.
+     */
+    public function testASecondSuccessOfOneCheckoutIsNotPaidAndAsksForARefund(): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'PENDING', 'CONFIRM');
+        $this->createOutcomes = [$this->payment(self::OTHER_PAYMENT_ID)];
+        $handler->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+        $this->sendCallback('1235', ['id' => self::OTHER_PAYMENT_ID, 'metadata' => self::metadata(2)]);
+
+        $this->sendCallback('1234');
+
+        $first = $this->orderByRef('1234');
+        $this->assertSame(['canceled', null], [$first->getState(), $first->getData('fake_invoices')]);
+        $this->assertContains(
+            'MONEI agent checkout: payment ' . self::PAYMENT_ID . ' succeeded, but order 1235 of the same agent checkout'
+            . ' is paid already. Refund payment ' . self::PAYMENT_ID . '.',
+            $first->comments
+        );
+        $this->assertSame('processing', $this->orderByRef('1235')->getState());
+    }
+
+    /**
+     * Contract tests 17 and 24, plan D8. A matching SUCCEEDED restores and pays a cancelled agent order, found by
+     * the callback's order and reloaded under its lock: cancelled by a FAILED of the same increment ID, or by the
+     * merchant, which gets a note. Bug: the buyer's money is taken and the order stays cancelled.
+     *
+     * @dataProvider cancelledAgentOrders
+     */
+    public function testAMatchingSucceededRestoresAndPaysACancelledOrder(callable $cancel, bool $isMerchantCancel): void
+    {
+        $this->sellTheTShirt();
+        $this->handler()->order($this->orderRequest(), 1, 'test', true);
+        $cancel($this);
+
+        $this->sendCallback('1234');
+
+        $order = $this->orderByRef('1234');
+        $this->assertSame(['processing', 1], [$order->getState(), $order->getData('fake_invoices')]);
+        $this->assertSame($isMerchantCancel, in_array(
+            'MONEI agent checkout: the order was cancelled in the admin, but payment ' . self::PAYMENT_ID
+            . ' took the buyer\'s money. The order is restored and paid.',
+            $order->comments,
+            true
+        ));
+    }
+
+    public function cancelledAgentOrders(): array
+    {
+        return [
+            'a FAILED callback' => [fn (self $test) => $test->sendCallback('1234', ['status' => 'FAILED']), false],
+            'the merchant' => [fn (self $test) => $test->orderByRef('1234')->cancel(), true],
+        ];
+    }
+
+    /**
+     * Contract tests 24 and 25 (callback part), plan D6. Attempt 1 is closed by time with no payment, and attempt 2
+     * has its own payment on order 1235. Attempt 1's late SUCCEEDED links to its closed row, restores and pays
+     * order 1234, and does not pay order 1235. The replays answer `orderPaid` per order. Bug: an earlier payment is
+     * lost because its row is closed, or it pays the later order.
+     */
+    public function testALateEarlierSuccessPaysItsOwnOrder(): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $this->createOutcomes = [new ApiException('[503] Service Unavailable', 503)];
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $this->now += 600;
+        $this->createOutcomes = [$this->payment(self::OTHER_PAYMENT_ID)];
+        $secondRequest = $this->orderRequest(['attempt' => 2, 'submitBefore' => self::T + 900]);
+        $handler->order($secondRequest, 1, 'test', true);
+
+        $this->sendCallback('1234');
+        $first = $handler->order($this->orderRequest(), 1, 'test', true);
+        $second = $handler->order($secondRequest, 1, 'test', true);
+
+        $this->assertSame(str_replace('false', 'true', self::UNPAID_1234), self::encode($first));
+        $this->assertSame(
+            '{"paymentId":"' . self::OTHER_PAYMENT_ID . '","amount":3025,"currency":"EUR","orderRef":"1235",'
+            . '"orderPaid":false,"orderUrl":"https://shop.example/sales/guest/form/"}',
+            self::encode($second)
+        );
+        $this->assertTrue($this->attemptRow(1)['result']['closed']);
+        $this->assertSame('new', $this->orderByRef('1235')->getState());
+    }
+
+    /**
+     * Contract test 24 and "Payment callback rules", plan table 5. A SUCCEEDED pays only when its amount and currency
+     * equal the attempt's and the live order's, and the attempt's lines fingerprint equals the live order's. Else
+     * an open order goes on hold, a cancelled one stays cancelled, each with a note, and the replay answers
+     * `orderPaid: false`. Two shipping options at one price differ. Bug: the shop ships goods the buyer did not pay
+     * for, or a missing fingerprint compares empty with empty and pays.
+     *
+     * @dataProvider mismatchedPayments
+     */
+    public function testASucceededThatDiffersFromItsOrderDoesNotPay(callable $change, array $payment, string $state): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $change($this, $this->orderByRef('1234'));
+
+        $this->sendCallback('1234', $payment);
+        $replay = $handler->order($this->orderRequest(), 1, 'test', true);
+
+        $order = $this->orderByRef('1234');
+        $this->assertSame([$state, null], [$order->getState(), $order->getData('fake_invoices')]);
+        $this->assertContains(
+            'MONEI agent checkout: payment ' . self::PAYMENT_ID . ' succeeded, but its amount, currency or lines differ'
+            . ' from the order. Review the order, then invoice it or refund the payment.',
+            $order->comments
+        );
+        $this->assertFalse($replay['orderPaid']);
+    }
+
+    public function mismatchedPayments(): array
+    {
+        $none = static function () {
+        };
+
+        return [
+            'another amount' => [$none, ['amount' => 3000], 'holded'],
+            'another currency' => [$none, ['currency' => 'USD'], 'holded'],
+            'the merchant changed the lines' => [
+                static fn (self $test, FakeOrder $order) => $order->items[0]->setQtyOrdered(3),
+                [],
+                'holded',
+            ],
+            'another shipping option at the same price' => [
+                static fn (self $test, FakeOrder $order) => $order->setShippingMethod('tablerate_bestway')
+                    ->setShippingDescription('Best way'),
+                [],
+                'holded',
+            ],
+            'no stored fingerprint' => [
+                static function (self $test) {
+                    $test->attemptTable->rows['ucs_contract_test' . "\0" . '1']['lines_fingerprint'] = null;
+                },
+                [],
+                'holded',
+            ],
+            'an order the module cancelled' => [
+                static fn (self $test) => $test->sendCallback('1234', ['status' => 'FAILED']),
+                ['amount' => 3000],
+                'canceled',
+            ],
+        ];
+    }
+
+    /**
+     * Plan D9, D10 and D11. A held order stays held on SUCCEEDED, with a note and no invoice, and a complete order
+     * stays complete. An AUTHORIZED puts an open order on hold (a SALE never authorizes). A PENDING leaves a
+     * cancelled order cancelled and sends no email. Bug: Magento's handlers take a held order off hold unpaid, move
+     * a shipped order back to processing, leave an authorized sale looking pending, or reopen a cancelled order and
+     * mail the buyer.
+     *
+     * @dataProvider statusesTheAgentRulesStop
+     */
+    public function testTheAgentRulesStopAStatusThatMustNotChangeTheOrder(
+        callable $setup,
+        string $status,
+        string $state,
+        ?string $note
+    ): void {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $setup($this, $handler);
+
+        $this->sendCallback('1234', ['status' => $status]);
+
+        $order = $this->orderByRef('1234');
+        $this->assertSame([$state, null, []], [$order->getState(), $order->getData('fake_invoices'), $this->orderEmails]);
+        if ($note !== null) {
+            $this->assertContains($note, $order->comments);
+        }
+    }
+
+    public function statusesTheAgentRulesStop(): array
+    {
+        return [
+            'SUCCEEDED on a held order' => [
+                static fn (self $test) => $test->orderByRef('1234')->hold(),
+                'SUCCEEDED',
+                'holded',
+                'MONEI agent checkout: payment ' . self::PAYMENT_ID . ' succeeded while the order is on hold. Review'
+                . ' the order and invoice it, or refund the payment.',
+            ],
+            'SUCCEEDED on a complete order' => [
+                static fn (self $test) => $test->orderByRef('1234')->pay(self::PAYMENT_ID)->setState('complete'),
+                'SUCCEEDED',
+                'complete',
+                null,
+            ],
+            'AUTHORIZED' => [
+                static function () {
+                },
+                'AUTHORIZED',
+                'holded',
+                'MONEI agent checkout: payment ' . self::PAYMENT_ID . ' is AUTHORIZED, but agent payments are sales.'
+                . ' Order put on hold for review.',
+            ],
+            'PENDING after a merchant cancel' => [
+                static fn (self $test) => $test->orderByRef('1234')->cancel(),
+                'PENDING',
+                'canceled',
+                null,
+            ],
+            'PENDING after a later attempt closed the attempt' => [
+                static function (self $test, $handler) {
+                    $test->fetched[self::PAYMENT_ID] = $test->payment(self::PAYMENT_ID, 'PENDING', 'CONFIRM');
+                    $test->createOutcomes = [$test->payment(self::OTHER_PAYMENT_ID)];
+                    $handler->order($test->orderRequest(['attempt' => 2]), 1, 'test', true);
+                },
+                'PENDING',
+                'canceled',
+                null,
+            ],
+        ];
+    }
+
+    /**
+     * Contract "Payment callback rules": only the verified callback pays an agent order, never the buyer's return to
+     * `completeUrl` or the pending-orders cron. An ordinary order still settles on the return page. Bug: a payment
+     * the agent rules never checked pays an agent order (a second order of a paid checkout included), or the return
+     * page stops settling ordinary orders.
+     *
+     * @dataProvider fetchedPayments
+     */
+    public function testOnlyTheCallbackSettlesAnAgentOrder(bool $isAgentOrder, string $path, array $expected): void
+    {
+        $this->sellTheTShirt();
+        if ($isAgentOrder) {
+            $this->handler()->order($this->orderRequest(), 1, 'test', true);
+        } else {
+            $this->storeOrder(['increment_id' => '1234']);
+        }
+        $order = $this->orderByRef('1234');
+
+        if ($path === 'cron') {
+            $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'SUCCEEDED')->setOrderId('1234');
+            $this->paymentProcessor()->processPaymentById($order, self::PAYMENT_ID);
+        } else {
+            $this->sendCallback('1234', [], PaymentProcessorInterface::SOURCE_FETCH);
+        }
+
+        $this->assertSame($expected, [$order->getState(), $order->getData('fake_invoices')]);
+    }
+
+    public function fetchedPayments(): array
+    {
+        return [
+            'an agent order, the return page' => [true, 'return', ['new', null]],
+            'an agent order, the pending-orders cron' => [true, 'cron', ['new', null]],
+            'an ordinary order, the return page' => [false, 'return', ['processing', 1]],
+        ];
+    }
+
+    /**
+     * @param int $attempt
+     * @return array The metadata of an agent payment of ucs_contract_test
+     */
+    private static function metadata(int $attempt): array
+    {
+        return ['agentCheckoutId' => 'ucs_contract_test', 'attempt' => $attempt];
     }
 
     /**

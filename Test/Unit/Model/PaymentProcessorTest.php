@@ -46,6 +46,7 @@ use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use PHPUnit\Framework\MockObject\MockObject;
+use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\NoAgentOrders;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -53,6 +54,8 @@ use PHPUnit\Framework\TestCase;
  */
 class PaymentProcessorTest extends TestCase
 {
+    use NoAgentOrders;
+
     /**
      * @var PaymentProcessor
      */
@@ -176,7 +179,8 @@ class PaymentProcessorTest extends TestCase
             $this->createVaultPayment,
             $this->paymentDtoFactory,
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this
@@ -986,7 +990,8 @@ class PaymentProcessorTest extends TestCase
             $this->createVaultPayment,
             $this->paymentDtoFactory,
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         return $processor->process('000000001', 'pay_123', ['id' => 'pay_123']);
@@ -1130,7 +1135,8 @@ class PaymentProcessorTest extends TestCase
             $this->createVaultPayment,
             new PaymentDTOFactory(new StatusCodeHandler()),
             new PaymentAmountMatcher(),
-            $this->restoredOrderStock()
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
         foreach ($statuses as $status) {
             $result = $processor->process('000000001', 'pay_1', [

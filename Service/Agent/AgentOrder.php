@@ -15,6 +15,7 @@ use Magento\Checkout\Model\Type\Onepage;
 use Magento\Customer\Api\Data\GroupInterface;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Lock\LockManagerInterface;
+use Magento\Framework\Phrase;
 use Magento\Framework\Stdlib\DateTime\DateTime;
 use Magento\Quote\Model\QuoteManagement;
 use Magento\Quote\Api\CartRepositoryInterface;
@@ -32,6 +33,7 @@ use Monei\MoneiPayment\Api\Config\MoneiCardPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\LockManagerInterface as OrderLockManagerInterface;
+use Monei\MoneiPayment\Model\Data\PaymentDTO;
 use Monei\MoneiPayment\Model\Payment\Monei;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
@@ -43,8 +45,9 @@ use Throwable;
  * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout (contract v1.2).
  *
  * Each attempt places a new order. A new attempt starts only when the latest earlier attempt is closed, and it
- * cancels that attempt's order first. The design is the "Attempt state × event table" of the Magento agent seller
- * plan (Task 10). Locks: the checkout lock, then the order lock, never the reverse.
+ * cancels that attempt's order first. The verified payment callback settles an agent order (onPayment). The design
+ * is the "Attempt state × event table" of the Magento agent seller plan (Task 10). Locks: the checkout lock, then
+ * the order lock, never the reverse.
  */
 class AgentOrder
 {
@@ -225,7 +228,7 @@ class AgentOrder
             return ['error' => 'mode'];
         }
 
-        $lock = 'monei_agent_checkout_' . hash('sha256', $checkoutId);
+        $lock = self::checkoutLock($checkoutId);
         if (!$this->locks->lock($lock, self::LOCK_WAIT)) {
             $row = $this->attempts->find($checkoutId, $attempt);
             // A `blocked` row is no replay: its retry holds the lock in the other request.
@@ -251,6 +254,82 @@ class AgentOrder
         }
 
         return $this->create($request, $prepared['row'], $prepared['order'], true);
+    }
+
+    /**
+     * Check whether an attempt placed the order
+     *
+     * @param OrderInterface $order
+     * @return bool
+     */
+    public function isAgentOrder(OrderInterface $order): bool
+    {
+        return $this->attempts->byOrder((int) $order->getEntityId()) !== null;
+    }
+
+    /**
+     * Apply the agent rules to a verified payment callback, under the order lock the caller holds
+     *
+     * It links the payment to its attempt, and decides whether the module's status handlers may change the order.
+     * A SUCCEEDED pays only when the payment, the attempt and the live order agree (contract "Earlier attempt
+     * success", "Payment callback rules"). Else the order is held or stays cancelled, with a note.
+     *
+     * @param Order $order The order, reloaded under its order lock
+     * @param PaymentDTO $payment
+     * @return bool True when the status handlers go on; false when the agent rules decided the callback
+     */
+    public function onPayment(Order $order, PaymentDTO $payment): bool
+    {
+        $row = $this->attempts->byOrder((int) $order->getEntityId());
+        if ($row === null) {
+            return true;
+        }
+        $context = ['orderRef' => (string) $order->getIncrementId(), 'paymentId' => $payment->getId()];
+        if (!self::isAttemptPayment($row, $payment)) {
+            // Most likely another payment for the same increment ID: it must not cancel or pay this order.
+            $this->logger->critical('[Agent] A payment that is not its attempt\'s reached an agent order', $context);
+
+            return false;
+        }
+        $isAttemptAmount = $payment->getAmountInCents() === $row['amount'] && $payment->getCurrency() === $row['currency'];
+        if (!isset($row['result']['paymentId']) && $isAttemptAmount) {
+            $this->attempts->linkPayment($row['checkout_id'], $row['attempt'], [
+                'paymentId' => $payment->getId(),
+                'amount' => $payment->getAmountInCents(),
+                'currency' => $payment->getCurrency(),
+            ]);
+        }
+        $isClosed = !empty($row['result']['closed']);
+        $state = $order->getState();
+
+        if ($payment->isSucceeded()) {
+            return $this->onSucceeded($order, $payment, $row, $isAttemptAmount);
+        }
+        if ($payment->isAuthorized()) {
+            // A SALE never authorizes: the merchant decides.
+            if ($state === Order::STATE_NEW || ($state === Order::STATE_PROCESSING && !self::isPaid($order))) {
+                $this->holdWithNote($order, __(
+                    'MONEI agent checkout: payment %1 is AUTHORIZED, but agent payments are sales. Order put on hold'
+                    . ' for review.',
+                    $payment->getId()
+                ));
+            }
+
+            return false;
+        }
+        if ($payment->isPending()) {
+            // Else the PENDING handler reopens a cancelled order and sends its email.
+            return !$isClosed && !in_array($state, [Order::STATE_CANCELED, Order::STATE_HOLDED], true);
+        }
+        if ($payment->isFailed() || $payment->isCanceled() || $payment->isExpired()) {
+            if ($isClosed) {
+                return false;
+            }
+            // The mark first: a cancel with no mark reads as a merchant cancel to the next attempt.
+            $this->close($row, self::refusal('unknown', $row['increment_id']));
+        }
+
+        return true;
     }
 
     /**
@@ -732,6 +811,95 @@ class AgentOrder
     }
 
     /**
+     * Decide a verified SUCCEEDED of an agent order (plan table 5)
+     *
+     * @param Order $order
+     * @param PaymentDTO $payment
+     * @param array $row The order's attempt
+     * @param bool $isAttemptAmount Whether the payment's amount and currency are the attempt's
+     * @return bool True when the SUCCEEDED handler pays, and restores a cancelled order
+     */
+    private function onSucceeded(Order $order, PaymentDTO $payment, array $row, bool $isAttemptAmount): bool
+    {
+        $paymentId = $payment->getId();
+        $state = $order->getState();
+        if (self::isPaid($order) || in_array($state, [Order::STATE_COMPLETE, Order::STATE_CLOSED], true)) {
+            return false;
+        }
+        foreach ($this->attempts->forCheckout($row['checkout_id']) as $other) {
+            if ($other['attempt'] !== $row['attempt'] && self::isPaid($this->loadOrder($other['order_entity_id']))) {
+                $this->logger->critical('[Agent] A second payment succeeded for one agent checkout', [
+                    'orderRef' => (string) $order->getIncrementId(),
+                    'paymentId' => $paymentId,
+                    'paidOrderRef' => $other['increment_id'],
+                ]);
+                $this->holdWithNote($order, __(
+                    'MONEI agent checkout: payment %1 succeeded, but order %2 of the same agent checkout is paid'
+                    . ' already. Refund payment %1.',
+                    $paymentId,
+                    $other['increment_id']
+                ));
+
+                return false;
+            }
+        }
+        if ($state === Order::STATE_HOLDED) {
+            // Magento cannot invoice a held order, and the handler would take it off hold unpaid.
+            $order->addCommentToStatusHistory(__(
+                'MONEI agent checkout: payment %1 succeeded while the order is on hold. Review the order and invoice'
+                . ' it, or refund the payment.',
+                $paymentId
+            ));
+            $this->orderRepository->save($order);
+
+            return false;
+        }
+        // A missing stored fingerprint never equals a computed one.
+        $fingerprint = (string) ($row['lines_fingerprint'] ?? '');
+        if (!$isAttemptAmount
+            || self::cents((float) $order->getBaseGrandTotal()) !== $row['amount']
+            || (string) $order->getBaseCurrencyCode() !== $row['currency']
+            || !hash_equals($fingerprint, $this->linesFingerprint($order))) {
+            $this->logger->critical('[Agent] A payment does not match its agent order', [
+                'orderRef' => (string) $order->getIncrementId(),
+                'paymentId' => $paymentId,
+            ]);
+            $this->holdWithNote($order, __(
+                'MONEI agent checkout: payment %1 succeeded, but its amount, currency or lines differ from the order.'
+                . ' Review the order, then invoice it or refund the payment.',
+                $paymentId
+            ));
+
+            return false;
+        }
+        if ($state === Order::STATE_CANCELED && empty($row['result']['closed'])) {
+            $order->addCommentToStatusHistory(__(
+                'MONEI agent checkout: the order was cancelled in the admin, but payment %1 took the buyer\'s money.'
+                . ' The order is restored and paid.',
+                $paymentId
+            ));
+        }
+
+        return true;
+    }
+
+    /**
+     * Put an open order on hold, and add the note; a cancelled or held order only gets the note
+     *
+     * @param Order $order
+     * @param Phrase $note
+     * @return void
+     */
+    private function holdWithNote(Order $order, Phrase $note): void
+    {
+        if ($order->canHold()) {
+            $order->hold();
+        }
+        $order->addCommentToStatusHistory($note);
+        $this->orderRepository->save($order);
+    }
+
+    /**
      * Mark a row closed, then cancel its order
      *
      * The mark comes first: a cancel with no mark reads as a merchant cancel.
@@ -1150,6 +1318,40 @@ class AgentOrder
             : '';
 
         return $record === '' || $record === $paymentId;
+    }
+
+    /**
+     * Check a verified payment is the one of the attempt: its metadata, its mode and the attempt's payment ID
+     *
+     * @param array $row
+     * @param PaymentDTO $payment
+     * @return bool
+     */
+    private static function isAttemptPayment(array $row, PaymentDTO $payment): bool
+    {
+        $metadata = $payment->getMetadata() ?? [];
+        $attempt = $metadata['attempt'] ?? null;
+        // MONEI can return a metadata number as a string.
+        if (is_string($attempt) && preg_match('/^[0-9]+\z/', $attempt)) {
+            $attempt = (int) $attempt;
+        }
+        $paymentId = $row['result']['paymentId'] ?? null;
+
+        return ($metadata['agentCheckoutId'] ?? null) === $row['checkout_id']
+            && $attempt === $row['attempt']
+            && ($payment->getRawData()['livemode'] ?? null) === ($row['mode'] === 'live')
+            && ($paymentId === null || (string) $paymentId === $payment->getId());
+    }
+
+    /**
+     * Get the name of an AgentCheckout's lock
+     *
+     * @param string $checkoutId
+     * @return string
+     */
+    private static function checkoutLock(string $checkoutId): string
+    {
+        return 'monei_agent_checkout_' . hash('sha256', $checkoutId);
     }
 
     /**
