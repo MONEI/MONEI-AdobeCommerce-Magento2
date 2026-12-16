@@ -244,10 +244,28 @@ class MoneiApiClient
      */
     public function createSdkForApiKey(string $apiKey): MoneiClient
     {
-        $monei = new MoneiClient($apiKey, new Configuration());
+        $config = new Configuration();
+        $config->setHost($this->apiBaseUrl());
+        $monei = new MoneiClient($apiKey, $config);
         $monei->setUserAgent($this->getUserAgent());
 
         return $monei;
+    }
+
+    /**
+     * Get the MONEI API base URL
+     *
+     * MONEI_API_ENVIRONMENT=dev (a PHP constant, else an environment variable) points it at the dev API.
+     *
+     * @return string
+     */
+    public function apiBaseUrl(): string
+    {
+        $environment = defined('MONEI_API_ENVIRONMENT')
+            ? constant('MONEI_API_ENVIRONMENT')
+            : getenv('MONEI_API_ENVIRONMENT');
+
+        return $environment === 'dev' ? 'https://api.monei-dev.com/v1' : (new Configuration())->getHost();
     }
 
     /**
