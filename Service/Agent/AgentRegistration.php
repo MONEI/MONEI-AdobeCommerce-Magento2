@@ -770,7 +770,7 @@ class AgentRegistration
      * @param int $scopeId
      * @return bool
      */
-    private function isToggleOn(string $scope, int $scopeId): bool
+    public function isToggleOn(string $scope, int $scopeId): bool
     {
         return (bool) (int) $this->inherited(self::TOGGLE_PATH, $scope, $scopeId);
     }
