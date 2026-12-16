@@ -444,8 +444,9 @@ class PaymentProcessor implements PaymentProcessorInterface
         $paymentId = $payment->getId();
 
         try {
-            // Check if order is already processed
-            if ($order->getState() === Order::STATE_PROCESSING) {
+            // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid
+            if ($order->getState() === Order::STATE_PROCESSING
+                && !($this->isStoredStatusPending($order) && $order->canInvoice())) {
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -626,6 +627,11 @@ class PaymentProcessor implements PaymentProcessorInterface
         try {
             // Check if order is already processed
             if ($order->getState() === Order::STATE_PROCESSING) {
+                // Else the capture's SUCCEEDED reads as a PENDING order's payment and invoices it a second time
+                if ($this->isStoredStatusPending($order)) {
+                    $this->updatePaymentInformation($order, $payment);
+                    $this->orderRepository->save($order);
+                }
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -905,6 +911,20 @@ class PaymentProcessor implements PaymentProcessorInterface
         }
 
         return false;
+    }
+
+    /**
+     * Check whether the last MONEI status stored for the order is PENDING
+     *
+     * @param OrderInterface $order
+     * @return bool
+     */
+    private function isStoredStatusPending(OrderInterface $order): bool
+    {
+        $orderPayment = $order->getPayment();
+        $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
+
+        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === Status::PENDING;
     }
 
     /**

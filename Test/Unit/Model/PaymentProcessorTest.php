@@ -34,6 +34,7 @@ use Monei\MoneiPayment\Model\Data\PaymentProcessingResult;
 use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Model\PaymentProcessor;
 use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
+use Monei\MoneiPayment\Model\Service\StatusCodeHandler;
 use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
@@ -1029,6 +1030,110 @@ class PaymentProcessorTest extends TestCase
     public function resolvedOrders(): array
     {
         return ['the payment\'s order' => ['000000001', true], 'another increment id' => ['000000002', false]];
+    }
+
+    /**
+     * Bug: a PENDING callback (Bizum, or the pending-orders cron) moves the order to processing, and a later SUCCEEDED
+     * took that for paid: the order was never invoiced. A replay of the SUCCEEDED must not invoice it again.
+     */
+    public function testASucceededAfterAPendingInvoicesTheOrderOnce(): void
+    {
+        $invoices = $this->processOneOrder([Status::PENDING, Status::SUCCEEDED, Status::SUCCEEDED]);
+
+        $this->assertSame([1, Order::STATE_PROCESSING], [$invoices, $this->order->getState()]);
+    }
+
+    /**
+     * Bug: a SUCCEEDED after an AUTHORIZED is the capture of an order the merchant invoices; the processor must not
+     * invoice it. With a PENDING first, the stored status must move on to AUTHORIZED, else the capture reads as the
+     * first payment of a PENDING order.
+     *
+     * @dataProvider capturedPayments
+     */
+    public function testASucceededAfterAnAuthorizedDoesNotInvoice(array $statuses): void
+    {
+        $this->assertSame(0, $this->processOneOrder($statuses));
+    }
+
+    public static function capturedPayments(): array
+    {
+        return [
+            'authorized' => [[Status::AUTHORIZED, Status::SUCCEEDED]],
+            'pending, then authorized' => [[Status::PENDING, Status::AUTHORIZED, Status::SUCCEEDED]],
+        ];
+    }
+
+    /**
+     * Run callbacks of one 10.00 EUR payment, in order, on one order that keeps its state, its stored MONEI payment
+     * information and its invoices
+     *
+     * @param string[] $statuses
+     * @return int The invoices made
+     */
+    private function processOneOrder(array $statuses): int
+    {
+        $state = Order::STATE_NEW;
+        $information = [];
+        $invoices = 0;
+        $payment = $this->createMock(OrderPaymentInterface::class);
+        $payment->method('setAdditionalInformation')->willReturnCallback(
+            function ($key, $value) use (&$information, $payment) {
+                $information[$key] = $value;
+                return $payment;
+            }
+        );
+        $payment->method('getAdditionalInformation')->willReturnCallback(function () use (&$information) {
+            return $information;
+        });
+        $this->order->method('loadByIncrementId')->willReturn($this->order);
+        $this->order->method('getId')->willReturn(1);
+        $this->order->method('getIncrementId')->willReturn('000000001');
+        $this->order->method('getBaseGrandTotal')->willReturn(10.00);
+        $this->order->method('getBaseCurrencyCode')->willReturn('EUR');
+        $this->order->method('getPayment')->willReturn($payment);
+        $this->order->method('getState')->willReturnCallback(function () use (&$state) {
+            return $state;
+        });
+        $this->order->method('setState')->willReturnCallback(function ($newState) use (&$state) {
+            $state = $newState;
+            return $this->order;
+        });
+        $this->order->method('canInvoice')->willReturnCallback(function () use (&$invoices) {
+            return $invoices === 0;
+        });
+        $this->invoiceService->method('processInvoice')->willReturnCallback(function () use (&$invoices) {
+            $invoices++;
+            return null;
+        });
+        $this->lockManager->method('lockOrder')->willReturn(true);
+
+        $processor = new PaymentProcessor(
+            $this->orderRepository,
+            $this->invoiceService,
+            $this->lockManager,
+            $this->logger,
+            $this->moneiApiClient,
+            $this->moduleConfig,
+            $this->orderSender,
+            $this->searchCriteriaBuilder,
+            $this->getPaymentInterface,
+            $this->orderFactory,
+            $this->createVaultPayment,
+            new PaymentDTOFactory(new StatusCodeHandler()),
+            new PaymentAmountMatcher()
+        );
+        foreach ($statuses as $status) {
+            $result = $processor->process('000000001', 'pay_1', [
+                'id' => 'pay_1',
+                'status' => $status,
+                'amount' => 1000,
+                'currency' => 'EUR',
+                'orderId' => '000000001',
+            ]);
+            $this->assertTrue($result->isSuccessful(), $status);
+        }
+
+        return $invoices;
     }
 
     private function givenLockedOrder(
