@@ -181,7 +181,10 @@ class CreatePayment extends AbstractApiService implements CreatePaymentInterface
         $livemode = $payment->getLivemode();
         if (is_bool($livemode)) {
             $paymentInfo->setAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE, $livemode ? 'live' : 'test');
+            return;
         }
+        // A mode left from an earlier payment of this quote would let that payment's callbacks settle the order.
+        $paymentInfo->unsAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE);
     }
 
     /**

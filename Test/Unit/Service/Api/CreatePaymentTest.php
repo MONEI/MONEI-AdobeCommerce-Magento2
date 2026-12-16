@@ -531,12 +531,14 @@ class CreatePaymentTest extends TestCase
 
     /**
      * Bug: a payment whose answer has no livemode is stored as a test payment, so the live order's signed callbacks
-     * are refused. With no mode stored, the callback falls back to the store's mode.
+     * are refused. Bug: a test mode left from an earlier payment of the quote lets that test payment's signed
+     * callback pay the live order. With no mode stored, the callback falls back to the store's mode.
      */
-    public function testAPaymentWithoutLivemodeStoresNoMode(): void
+    public function testAPaymentWithoutLivemodeClearsTheStoredMode(): void
     {
         $paymentInfo = $this->createMock(InfoInterface::class);
         $paymentInfo->expects($this->never())->method('setAdditionalInformation');
+        $paymentInfo->expects($this->once())->method('unsAdditionalInformation')->with('monei_payment_mode');
 
         CreatePayment::storePaymentMode(new MoneiPayment(['id' => 'pay_1']), $paymentInfo);
     }
