@@ -21,6 +21,8 @@ use Monei\Model\CreatePaymentRequest;
 use Monei\Model\Payment;
 use Monei\Model\PaymentBillingDetails;
 use Monei\Model\PaymentCustomer;
+use Monei\Model\PaymentPaymentMethodBizumInput;
+use Monei\Model\PaymentPaymentMethodInput;
 use Monei\Model\PaymentShippingDetails;
 use Monei\Model\PaymentTransactionType;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
@@ -167,6 +169,39 @@ class CreatePayment extends AbstractApiService implements CreatePaymentInterface
             },
             $data
         );
+    }
+
+    /**
+     * Create the payment of an agent order: always SALE, no auto recovery, one payment method
+     *
+     * Keys are the snake_case keys that `execute()` reads, plus `payment_method.bizum.phone_number` for a Bizum push.
+     * MONEI matches the agent checkout on the metadata keys, so they are sent as given, not snake-cased.
+     * The caller maps each create error by its HTTP status and body, so an `ApiException` and a transport error
+     * reach it unchanged, and a stale customer is not retried.
+     *
+     * @param array $data
+     * @return Payment
+     * @throws ApiException
+     * @throws LocalizedException When a required parameter is missing; nothing was sent
+     */
+    public function submitAgentPayment(array $data): Payment
+    {
+        $this->validateParams($data, $this->requiredArguments);
+        $paymentRequest = $this->buildPaymentRequest($data);
+        $paymentRequest->setTransactionType(PaymentTransactionType::SALE);
+        $paymentRequest->setAutoRecover(false);
+        $bizumPhone = $data['payment_method']['bizum']['phone_number'] ?? null;
+        if ($bizumPhone !== null) {
+            $paymentRequest->setPaymentMethod(new PaymentPaymentMethodInput([
+                'bizum' => new PaymentPaymentMethodBizumInput(['phone_number' => $bizumPhone]),
+            ]));
+        }
+
+        $this->logger->logApiRequest('createAgentPayment', $data);
+        $payment = $this->apiClient->getMoneiSdk()->payments->create($paymentRequest);
+        $this->logger->logApiResponse('createAgentPayment', $this->apiClient->convertResponseToArray($payment));
+
+        return $payment;
     }
 
     /**

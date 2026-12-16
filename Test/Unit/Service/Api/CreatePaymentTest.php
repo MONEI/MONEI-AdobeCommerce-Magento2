@@ -45,6 +45,8 @@ use PHPUnit\Framework\TestCase;
  */
 class CreatePaymentTest extends TestCase
 {
+    private const ADDRESS = ['country' => 'ES', 'city' => 'Madrid', 'line1' => 'Calle Mayor 1', 'zip' => '28013'];
+
     /**
      * CreatePayment service instance
      *
@@ -107,6 +109,13 @@ class CreatePaymentTest extends TestCase
      * @var CustomerServiceInterface|MockObject
      */
     private CustomerServiceInterface $_customerServiceMock;
+
+    /**
+     * The request of the last create call
+     *
+     * @var CreatePaymentRequest|null
+     */
+    private ?CreatePaymentRequest $sentRequest = null;
 
     /**
      * Set up the test environment
@@ -527,6 +536,194 @@ class CreatePaymentTest extends TestCase
 
         // Execute the service
         $this->_createPaymentService->execute($paymentData);
+    }
+
+    /**
+     * Bug: the agent create path changes the request of ordinary checkout (the order page redirect, camelCase keys):
+     * the configured AUTH is lost, metadata keys stop being snake-cased, or agent fields leak in.
+     */
+    public function testExecuteKeepsTheRedirectCheckoutRequest(): void
+    {
+        $this->_moduleConfigMock->method('getTypeOfPayment')->willReturn(TypeOfPayment::TYPE_PRE_AUTHORIZED);
+        $this->captureCreateRequest();
+
+        $this->_createPaymentService->execute([
+            'amount' => 2550,
+            'currency' => 'EUR',
+            'orderId' => '000000042',
+            'customer' => ['email' => 'buyer@example.com', 'name' => 'Ana López', 'phone' => '+34600000000'],
+            'billingDetails' => ['address' => self::ADDRESS],
+            'shippingDetails' => ['address' => self::ADDRESS],
+            'allowedPaymentMethods' => ['card'],
+            'metadata' => ['orderSource' => 'web'],
+        ]);
+
+        $this->assertEquals([
+            'amount' => 2550,
+            'currency' => 'EUR',
+            'orderId' => '000000042',
+            'callbackUrl' => 'https://shop.example/monei/payment/callback/',
+            'completeUrl' => 'https://shop.example/monei/payment/complete/',
+            'cancelUrl' => 'https://shop.example/monei/payment/cancel/',
+            'allowedPaymentMethods' => ['card'],
+            'transactionType' => 'AUTH',
+            'customer' => ['email' => 'buyer@example.com', 'name' => 'Ana López', 'phone' => '+34600000000'],
+            'billingDetails' => ['address' => self::ADDRESS],
+            'shippingDetails' => ['address' => self::ADDRESS],
+            'metadata' => ['order_source' => 'web', 'magento_store_id' => '3'],
+            'generatePaymentToken' => false,
+        ], self::wire($this->sentRequest));
+    }
+
+    /**
+     * Bug: the agent create path changes the Express request (snake_case keys, a session id, the SALE config).
+     */
+    public function testExecuteKeepsTheExpressCheckoutRequest(): void
+    {
+        $this->_moduleConfigMock->method('getTypeOfPayment')->willReturn(TypeOfPayment::TYPE_AUTHORIZED);
+        $this->captureCreateRequest();
+
+        $this->_createPaymentService->execute([
+            'amount' => 2550,
+            'currency' => 'EUR',
+            'order_id' => '000000042',
+            'shipping_details' => ['address' => self::ADDRESS],
+            'allowed_payment_methods' => ['applePay'],
+            'session_id' => 'sess_express',
+        ]);
+
+        $this->assertEquals([
+            'amount' => 2550,
+            'currency' => 'EUR',
+            'orderId' => '000000042',
+            'callbackUrl' => 'https://shop.example/monei/payment/callback/',
+            'completeUrl' => 'https://shop.example/monei/payment/complete/',
+            'cancelUrl' => 'https://shop.example/monei/payment/cancel/',
+            'sessionId' => 'sess_express',
+            'allowedPaymentMethods' => ['applePay'],
+            'shippingDetails' => ['address' => self::ADDRESS],
+            'metadata' => ['magento_store_id' => '3'],
+            'generatePaymentToken' => false,
+        ], self::wire($this->sentRequest));
+    }
+
+    /**
+     * Contract item 4 and order rule 4. Bugs: MONEI's identity check fails on `agent_checkout_id`, an agent order
+     * only authorizes under the store's pre-authorize setting, the card token fails its session binding, or MONEI
+     * recovers the payment on another method.
+     */
+    public function testAnAgentCardPaymentIsASaleWithTheAgentMetadata(): void
+    {
+        $this->_moduleConfigMock->method('getTypeOfPayment')->willReturn(TypeOfPayment::TYPE_PRE_AUTHORIZED);
+        $this->captureCreateRequest();
+
+        $payment = $this->_createPaymentService->submitAgentPayment($this->agentPaymentData() + [
+            'allowed_payment_methods' => ['card'],
+            'session_id' => 'ucp_7f3a',
+        ]);
+
+        $this->assertSame('pay_1', $payment->getId());
+        $this->assertEquals([
+            'amount' => 2550,
+            'currency' => 'EUR',
+            'orderId' => '000000042',
+            'callbackUrl' => 'https://shop.example/monei/payment/callback/',
+            'completeUrl' => 'https://shop.example/monei/payment/complete/',
+            'cancelUrl' => 'https://shop.example/monei/payment/cancel/',
+            'sessionId' => 'ucp_7f3a',
+            'generatePaymentToken' => false,
+            'allowedPaymentMethods' => ['card'],
+            'transactionType' => 'SALE',
+            'autoRecover' => false,
+            'customer' => ['name' => 'Ana López', 'email' => 'buyer@example.com', 'phone' => '+34600000000'],
+            'shippingDetails' => ['address' => self::ADDRESS],
+            'metadata' => [
+                'agentCheckoutId' => 'ucs_0123456789abcdef0123456789abcdef',
+                'attempt' => 2,
+                'magento_store_id' => '3',
+            ],
+        ], self::wire($this->sentRequest));
+        // assertEquals above would accept `attempt` as "2"; MONEI's checkout match needs the request's integer.
+        $this->assertSame(2, self::wire($this->sentRequest)['metadata']['attempt']);
+    }
+
+    /**
+     * Contract item 4. Bug: the Bizum push lacks the buyer's phone, or the payment can complete on another method.
+     */
+    public function testAnAgentBizumPaymentCarriesThePhone(): void
+    {
+        $this->captureCreateRequest();
+
+        $this->_createPaymentService->submitAgentPayment($this->agentPaymentData() + [
+            'allowed_payment_methods' => ['bizum'],
+            'payment_method' => ['bizum' => ['phone_number' => '+34611111111']],
+        ]);
+
+        $wire = self::wire($this->sentRequest);
+        $this->assertSame(['bizum' => ['phoneNumber' => '+34611111111']], $wire['paymentMethod']);
+        $this->assertSame(['bizum'], $wire['allowedPaymentMethods']);
+    }
+
+    /**
+     * Contract "Payment callback rules": the order code maps a create error by its HTTP status and MONEI's error
+     * body. Bug: the error handler turns the refusal into a message, so a final 400 looks like a lost response.
+     */
+    public function testAnAgentCreateErrorReachesTheCallerWithItsStatusAndBody(): void
+    {
+        $body = '{"status":"BadRequestError","statusCode":400,"message":"Invalid amount"}';
+        $error = new ApiException('[400] Bad Request', 400, [], $body);
+        $this->_urlBuilderMock->method('getUrl')->willReturn('https://shop.example/x/');
+        $this->_paymentsApiMock->expects($this->once())->method('create')->willThrowException($error);
+        $this->_exceptionHandlerMock->expects($this->never())->method('handle');
+
+        try {
+            $this->_createPaymentService->submitAgentPayment($this->agentPaymentData() + ['session_id' => 'ucp_7f3a']);
+            $this->fail('The create error did not reach the caller.');
+        } catch (ApiException $caught) {
+            $this->assertSame($error, $caught);
+            $this->assertSame(400, $caught->getCode());
+            $this->assertSame($body, $caught->getResponseBody());
+        }
+    }
+
+    /**
+     * @return array
+     */
+    private function agentPaymentData(): array
+    {
+        return [
+            'amount' => 2550,
+            'currency' => 'EUR',
+            'order_id' => '000000042',
+            'customer' => ['name' => 'Ana López', 'email' => 'buyer@example.com', 'phone' => '+34600000000'],
+            'shipping_details' => ['address' => self::ADDRESS],
+            'metadata' => ['agentCheckoutId' => 'ucs_0123456789abcdef0123456789abcdef', 'attempt' => 2],
+        ];
+    }
+
+    /**
+     * Expect one create call and keep its request in `sentRequest`
+     *
+     * @return void
+     */
+    private function captureCreateRequest(): void
+    {
+        $this->_urlBuilderMock->method('getUrl')
+            ->willReturnCallback(fn (string $route) => 'https://shop.example/' . $route . '/');
+        $this->_paymentsApiMock->expects($this->once())->method('create')
+            ->willReturnCallback(function (CreatePaymentRequest $request) {
+                $this->sentRequest = $request;
+                return new MoneiPayment(['id' => 'pay_1']);
+            });
+    }
+
+    /**
+     * @param CreatePaymentRequest $request
+     * @return array The request as MONEI receives it
+     */
+    private static function wire(CreatePaymentRequest $request): array
+    {
+        return json_decode(json_encode(ObjectSerializer::sanitizeForSerialization($request)), true);
     }
 
     /**
