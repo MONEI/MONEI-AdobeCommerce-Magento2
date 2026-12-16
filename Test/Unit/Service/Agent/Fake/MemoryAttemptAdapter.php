@@ -43,6 +43,11 @@ class MemoryAttemptAdapter extends Mysql
     public array $rows = [];
 
     /**
+     * @var callable|null Runs before each update with its bind, as a failing database would
+     */
+    public $beforeUpdate = null;
+
+    /**
      * @var array<string, array<string, string|null>>|null
      */
     private ?array $snapshot = null;
@@ -180,6 +185,9 @@ class MemoryAttemptAdapter extends Mysql
     public function update($table, array $bind, $where = '')
     {
         $this->checkTable($table);
+        if ($this->beforeUpdate !== null) {
+            ($this->beforeUpdate)($bind);
+        }
         if (!is_array($where)) {
             throw new \LogicException('The fake reads an array WHERE only.');
         }

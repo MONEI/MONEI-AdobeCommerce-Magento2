@@ -11,11 +11,8 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Service\Agent;
 
-use RuntimeException;
-
 /**
- * The quote and order work of the agent routes. Order placing is not built yet: an order that reaches it gets a
- * temporary failure.
+ * The quote and order work of the agent routes
  */
 class AgentHandler implements AgentHandlerInterface
 {
@@ -25,11 +22,18 @@ class AgentHandler implements AgentHandlerInterface
     private AgentCatalog $catalog;
 
     /**
-     * @param AgentCatalog $catalog
+     * @var AgentOrder
      */
-    public function __construct(AgentCatalog $catalog)
+    private AgentOrder $agentOrder;
+
+    /**
+     * @param AgentCatalog $catalog
+     * @param AgentOrder $agentOrder
+     */
+    public function __construct(AgentCatalog $catalog, AgentOrder $agentOrder)
     {
         $this->catalog = $catalog;
+        $this->agentOrder = $agentOrder;
     }
 
     /**
@@ -45,10 +49,6 @@ class AgentHandler implements AgentHandlerInterface
      */
     public function order(array $request, int $storeId, string $mode, bool $enabled): array
     {
-        if (!$enabled || $mode !== $request['mode']) {
-            return ['error' => 'mode'];
-        }
-
-        throw new RuntimeException('Agent orders are not available.');
+        return $this->agentOrder->submit($request, $storeId, $mode, $enabled);
     }
 }

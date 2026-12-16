@@ -1,0 +1,1209 @@
+<?php
+
+/**
+ * php version 8.1
+ * @author    Monei <support@monei.com>
+ * @copyright 2023 Monei
+ * @link      https://monei.com/
+ */
+
+declare(strict_types=1);
+
+namespace Monei\MoneiPayment\Service\Agent;
+
+use Magento\Checkout\Model\Type\Onepage;
+use Magento\Customer\Api\Data\GroupInterface;
+use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Lock\LockManagerInterface;
+use Magento\Framework\Stdlib\DateTime\DateTime;
+use Magento\Quote\Model\QuoteManagement;
+use Magento\Quote\Api\CartRepositoryInterface;
+use Magento\Quote\Model\Quote;
+use Magento\Sales\Api\Data\OrderAddressInterface;
+use Magento\Sales\Api\Data\OrderInterface;
+use Magento\Sales\Api\OrderRepositoryInterface;
+use Magento\Sales\Model\Order;
+use Magento\Sales\Model\OrderFactory;
+use Magento\Store\Model\StoreManagerInterface;
+use Monei\ApiException;
+use Monei\Model\Payment;
+use Monei\MoneiPayment\Api\Config\MoneiBizumPaymentModuleConfigInterface;
+use Monei\MoneiPayment\Api\Config\MoneiCardPaymentModuleConfigInterface;
+use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
+use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
+use Monei\MoneiPayment\Api\LockManagerInterface as OrderLockManagerInterface;
+use Monei\MoneiPayment\Model\Payment\Monei;
+use Monei\MoneiPayment\Service\Api\CreatePayment;
+use Monei\MoneiPayment\Service\Api\MoneiApiClient;
+use Monei\MoneiPayment\Service\Logger;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout (contract v1.2).
+ *
+ * Each attempt places a new order. A new attempt starts only when the latest earlier attempt is closed, and it
+ * cancels that attempt's order first. The design is the "Attempt state × event table" of the Magento agent seller
+ * plan (Task 10). Locks: the checkout lock, then the order lock, never the reverse.
+ */
+class AgentOrder
+{
+    /** Seconds a `creating` row answers `in_flight`: MONEI's order call limit */
+    private const CREATE_WINDOW = 40;
+
+    /** Seconds after `started_at` that close an attempt with no payment: MONEI's final payment lookup */
+    private const CLOSE_AFTER = 600;
+
+    private const LOCK_WAIT = 10;
+
+    private const PAID = ['SUCCEEDED', 'AUTHORIZED', 'PAID_OUT'];
+
+    private const FAILED = ['FAILED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'PARTIALLY_REFUNDED'];
+
+    /** v1.2 refuses these by name: the unit of their MONEI amounts is not settled */
+    private const REFUSED_CURRENCIES = ['JPY', 'JOD'];
+
+    /** How a row's attempt counts for the next attempt */
+    private const PAID_ATTEMPT = 'paid';
+    private const OPEN_ATTEMPT = 'open';
+    private const CLOSED_ATTEMPT = 'closed';
+    private const FAILED_ATTEMPT = 'failed';
+
+    /** The outcomes of a module cancel */
+    private const CANCEL_DONE = 'done';
+    private const CANCEL_REFUSED = 'refused';
+    private const CANCEL_BUSY = 'busy';
+
+    /**
+     * @var AgentAttempts
+     */
+    private AgentAttempts $attempts;
+
+    /**
+     * @var AgentCatalog
+     */
+    private AgentCatalog $catalog;
+
+    /**
+     * @var CreatePayment
+     */
+    private CreatePayment $createPayment;
+
+    /**
+     * @var MoneiApiClient
+     */
+    private MoneiApiClient $apiClient;
+
+    /**
+     * @var CartRepositoryInterface
+     */
+    private CartRepositoryInterface $quoteRepository;
+
+    /**
+     * @var QuoteManagement
+     */
+    private QuoteManagement $cartManagement;
+
+    /**
+     * @var OrderFactory
+     */
+    private OrderFactory $orderFactory;
+
+    /**
+     * @var OrderRepositoryInterface
+     */
+    private OrderRepositoryInterface $orderRepository;
+
+    /**
+     * @var LockManagerInterface
+     */
+    private LockManagerInterface $locks;
+
+    /**
+     * @var OrderLockManagerInterface
+     */
+    private OrderLockManagerInterface $orderLocks;
+
+    /**
+     * @var DateTime
+     */
+    private DateTime $clock;
+
+    /**
+     * @var StoreManagerInterface
+     */
+    private StoreManagerInterface $storeManager;
+
+    /**
+     * @var MoneiCardPaymentModuleConfigInterface
+     */
+    private MoneiCardPaymentModuleConfigInterface $cardConfig;
+
+    /**
+     * @var MoneiBizumPaymentModuleConfigInterface
+     */
+    private MoneiBizumPaymentModuleConfigInterface $bizumConfig;
+
+    /**
+     * @var Logger
+     */
+    private Logger $logger;
+
+    /**
+     * @param AgentAttempts $attempts
+     * @param AgentCatalog $catalog
+     * @param CreatePayment $createPayment
+     * @param MoneiApiClient $apiClient
+     * @param CartRepositoryInterface $quoteRepository
+     * @param QuoteManagement $cartManagement
+     * @param OrderFactory $orderFactory
+     * @param OrderRepositoryInterface $orderRepository
+     * @param LockManagerInterface $locks
+     * @param OrderLockManagerInterface $orderLocks
+     * @param DateTime $clock
+     * @param StoreManagerInterface $storeManager
+     * @param MoneiCardPaymentModuleConfigInterface $cardConfig
+     * @param MoneiBizumPaymentModuleConfigInterface $bizumConfig
+     * @param Logger $logger
+     */
+    public function __construct(
+        AgentAttempts $attempts,
+        AgentCatalog $catalog,
+        CreatePayment $createPayment,
+        MoneiApiClient $apiClient,
+        CartRepositoryInterface $quoteRepository,
+        QuoteManagement $cartManagement,
+        OrderFactory $orderFactory,
+        OrderRepositoryInterface $orderRepository,
+        LockManagerInterface $locks,
+        OrderLockManagerInterface $orderLocks,
+        DateTime $clock,
+        StoreManagerInterface $storeManager,
+        MoneiCardPaymentModuleConfigInterface $cardConfig,
+        MoneiBizumPaymentModuleConfigInterface $bizumConfig,
+        Logger $logger
+    ) {
+        $this->attempts = $attempts;
+        $this->catalog = $catalog;
+        $this->createPayment = $createPayment;
+        $this->apiClient = $apiClient;
+        $this->quoteRepository = $quoteRepository;
+        $this->cartManagement = $cartManagement;
+        $this->orderFactory = $orderFactory;
+        $this->orderRepository = $orderRepository;
+        $this->locks = $locks;
+        $this->orderLocks = $orderLocks;
+        $this->clock = $clock;
+        $this->storeManager = $storeManager;
+        $this->cardConfig = $cardConfig;
+        $this->bizumConfig = $bizumConfig;
+        $this->logger = $logger;
+    }
+
+    /**
+     * Answer an `agent.order` request
+     *
+     * A stored attempt is replayed first, also while agent sales are off or the shop's mode changed.
+     *
+     * @param array $request A verified, valid `agent.order` request
+     * @param int $storeId The store view of the request URL
+     * @param string $mode The store view's mode
+     * @param bool $enabled Whether agent sales are on for the store view
+     * @return array The order answer
+     * @throws RuntimeException|LocalizedException A temporary failure: the checkout lock is busy and the attempt has
+     *     no row, the order lock of a closed earlier order is busy, or the MONEI client cannot start.
+     */
+    public function submit(array $request, int $storeId, string $mode, bool $enabled): array
+    {
+        $checkoutId = $request['agentCheckoutId'];
+        $attempt = $request['attempt'];
+        $answer = $this->replay($this->attempts->find($checkoutId, $attempt), $request['mode']);
+        if ($answer !== null) {
+            return $answer;
+        }
+        if (!$enabled || $mode !== $request['mode']) {
+            return ['error' => 'mode'];
+        }
+
+        $lock = 'monei_agent_checkout_' . hash('sha256', $checkoutId);
+        if (!$this->locks->lock($lock, self::LOCK_WAIT)) {
+            $row = $this->attempts->find($checkoutId, $attempt);
+            // A `blocked` row is no replay: its retry holds the lock in the other request.
+            $answer = $this->replay($row, $request['mode'])
+                ?? ($row !== null ? self::refusal('in_flight', $row['increment_id']) : null);
+            if ($answer === null) {
+                throw new RuntimeException('The agent checkout is busy.');
+            }
+
+            return $answer;
+        }
+        try {
+            $prepared = $this->prepare($request, $storeId);
+            if (!isset($prepared['order'])) {
+                return $prepared;
+            }
+            if ($prepared['isRetry']) {
+                // Two retries of one `blocked` attempt must not both create: the lock is held across the create.
+                return $this->create($request, $prepared['row'], $prepared['order'], false);
+            }
+        } finally {
+            $this->locks->unlock($lock);
+        }
+
+        return $this->create($request, $prepared['row'], $prepared['order'], true);
+    }
+
+    /**
+     * Get the lines fingerprint of an order: its purchasable item IDs and quantities, and its shipping method
+     *
+     * It equals the fingerprint stored at `reserve` while the order has the lines and shipping of its attempt.
+     *
+     * @param OrderInterface $order
+     * @return string
+     */
+    public function linesFingerprint(OrderInterface $order): string
+    {
+        $lines = [];
+        foreach ($order->getAllVisibleItems() as $item) {
+            $children = $item->getChildrenItems();
+            $child = $children ? reset($children) : null;
+            $lines[] = [
+                (string) ($child ? $child->getProductId() : $item->getProductId()),
+                (int) round((float) $item->getQtyOrdered()),
+            ];
+        }
+        $isVirtual = (bool) $order->getIsVirtual();
+
+        return self::fingerprint(
+            $lines,
+            $isVirtual ? '' : (string) $order->getShippingMethod(),
+            $isVirtual ? '' : (string) $order->getShippingDescription()
+        );
+    }
+
+    /**
+     * Decide a fresh submit under the checkout lock, and place its order
+     *
+     * @param array $request
+     * @param int $storeId
+     * @return array An answer, or ['row' => …, 'order' => …, 'isRetry' => bool] to create the payment for
+     */
+    private function prepare(array $request, int $storeId): array
+    {
+        $checkoutId = $request['agentCheckoutId'];
+        $attempt = $request['attempt'];
+        $rows = [];
+        foreach ($this->attempts->forCheckout($checkoutId) as $row) {
+            $rows[$row['attempt']] = $row;
+        }
+        $own = $rows[$attempt] ?? null;
+        $answer = $this->replay($own, $request['mode']);
+        if ($answer !== null) {
+            return $answer;
+        }
+        $orders = array_map(fn (array $row): ?Order => $this->loadOrder($row['order_entity_id']), $rows);
+        if (max(array_keys($rows) ?: [0]) > $attempt) {
+            return $this->answerLowerAttempt($rows, $orders);
+        }
+        foreach ($rows as $row) {
+            if ($row['mode'] !== $request['mode']) {
+                return ['error' => 'mode'];
+            }
+        }
+
+        $earlier = array_filter($rows, static fn (array $row): bool => $row['attempt'] < $attempt);
+        $open = array_filter($earlier, static fn (array $row): bool => !self::isBlocked($row));
+        $latest = $open === [] ? null : $open[max(array_keys($open))];
+        $payment = $latest !== null ? $this->fetchPayment($latest) : null;
+        $class = $latest !== null ? $this->classify($latest, $payment) : null;
+        foreach (array_reverse($rows, true) as $number => $row) {
+            $isLatest = $latest !== null && $number === $latest['attempt'];
+            if (self::isPaid($orders[$number]) && (!$isLatest || $class !== self::FAILED_ATTEMPT)) {
+                return self::refusal('already_paid', $row['increment_id']);
+            }
+        }
+        if ($own !== null) {
+            return $this->prepareRetry($request, $storeId, $own, $orders[$attempt]);
+        }
+        if ($earlier !== [] && $latest === null) {
+            return self::refusal('pending_processing', $earlier[max(array_keys($earlier))]['increment_id']);
+        }
+        if ($latest !== null) {
+            $answer = $this->closeEarlier($latest, $class, $orders[$latest['attempt']]);
+            if ($answer !== null) {
+                return $answer;
+            }
+        }
+
+        $answer = $this->refuseCurrencyOrMethod($request, $storeId);
+        if ($answer !== null) {
+            return $answer;
+        }
+
+        return $this->place($request, $storeId);
+    }
+
+    /**
+     * Decide whether the latest earlier attempt lets a new attempt start, and close it when it does
+     *
+     * @param array $row The latest earlier row that is not `blocked`
+     * @param string $class
+     * @param Order|null $order
+     * @return array|null An answer, or null to place the new order
+     * @throws RuntimeException The order lock of its order is busy
+     */
+    private function closeEarlier(array $row, string $class, ?Order $order): ?array
+    {
+        $orderRef = $row['increment_id'];
+        if ($class === self::PAID_ATTEMPT) {
+            return self::refusal('already_paid', $orderRef);
+        }
+        if ($order !== null && $order->getState() === Order::STATE_HOLDED) {
+            return self::refusal('pending_processing', $orderRef);
+        }
+        if ($class === self::OPEN_ATTEMPT) {
+            return self::refusal('pending_processing', $orderRef);
+        }
+        // A cancel the module did not make, while the payment did not fail: the merchant cancelled the order.
+        if ($order !== null && $order->getState() === Order::STATE_CANCELED
+            && empty($row['result']['closed']) && $class !== self::FAILED_ATTEMPT) {
+            return self::createFailed('order_cancelled');
+        }
+
+        if (empty($row['result']['closed'])) {
+            $this->close($row, isset($row['result']['paymentId']) ? null : self::refusal('unknown', $orderRef));
+        }
+        $outcome = $this->cancelOrder($row, (int) $row['store_id']);
+        if ($outcome === self::CANCEL_BUSY) {
+            throw new RuntimeException('The order lock of the earlier agent order is busy.');
+        }
+
+        return $outcome === self::CANCEL_REFUSED ? self::refusal('pending_processing', $orderRef) : null;
+    }
+
+    /**
+     * Decide the resubmit of an attempt whose create got a duplicate refusal: it retries the create
+     *
+     * @param array $request
+     * @param int $storeId
+     * @param array $row The attempt's own `blocked` row
+     * @param Order|null $order
+     * @return array An answer, or the row and order to retry the create for
+     */
+    private function prepareRetry(array $request, int $storeId, array $row, ?Order $order): array
+    {
+        $orderRef = $row['increment_id'];
+        if ($order === null) {
+            return self::refusal('unknown', $orderRef);
+        }
+        if ($order->getState() === Order::STATE_HOLDED) {
+            return self::refusal('pending_processing', $orderRef);
+        }
+        if ($order->getState() === Order::STATE_CANCELED) {
+            return self::createFailed('order_cancelled');
+        }
+        $answer = $this->refuseCurrencyOrMethod($request, $storeId);
+        if ($answer !== null) {
+            return $answer;
+        }
+        if ($this->now() < $request['submitBefore'] && !self::isExpected($order, $request)) {
+            return ['error' => 'total_changed'];
+        }
+
+        return ['row' => $row, 'order' => $order, 'isRetry' => true];
+    }
+
+    /**
+     * Answer a lower attempt than the latest one: it never creates
+     *
+     * @param array<int, array> $rows
+     * @param array<int, Order|null> $orders
+     * @return array
+     */
+    private function answerLowerAttempt(array $rows, array $orders): array
+    {
+        foreach (array_reverse($rows, true) as $number => $row) {
+            if (self::isPaid($orders[$number])) {
+                return self::refusal('already_paid', $row['increment_id']);
+            }
+        }
+
+        return self::refusal('pending_processing', $rows[max(array_keys($rows))]['increment_id']);
+    }
+
+    /**
+     * Refuse a currency that v1.2 does not support, then an instrument whose gateway is off
+     *
+     * @param array $request
+     * @param int $storeId
+     * @return array|null
+     */
+    private function refuseCurrencyOrMethod(array $request, int $storeId): ?array
+    {
+        $base = (string) $this->storeManager->getStore($storeId)->getBaseCurrencyCode();
+        if (in_array($request['currency'], self::REFUSED_CURRENCIES, true)
+            || in_array($base, self::REFUSED_CURRENCIES, true)) {
+            return ['error' => 'total_changed'];
+        }
+        $isEnabled = isset($request['bizumPhone'])
+            ? $this->bizumConfig->isEnabled($storeId)
+            : $this->cardConfig->isEnabled($storeId);
+
+        return $isEnabled ? null : self::createFailed('method_unavailable');
+    }
+
+    /**
+     * Price the request, reserve the attempt and place its order
+     *
+     * @param array $request
+     * @param int $storeId
+     * @return array An answer, or the row and the placed order
+     * @throws LocalizedException The MONEI client cannot start: no order is placed
+     */
+    private function place(array $request, int $storeId): array
+    {
+        $checkoutId = $request['agentCheckoutId'];
+        $attempt = $request['attempt'];
+        try {
+            $calculated = $this->catalog->calculate($request, $storeId);
+        } catch (NegativeAmount $e) {
+            return ['error' => 'total_changed'];
+        }
+        $answer = self::refuseQuote($calculated['quote'], $calculated['cart'], $request);
+        if ($answer !== null) {
+            return $answer;
+        }
+        /** @var Quote $cart */
+        $cart = $calculated['cart'];
+        $method = isset($request['bizumPhone']) ? Monei::BIZUM_CODE : Monei::CARD_CODE;
+        $this->prepareGuest($cart, $request['buyer']['email']);
+        try {
+            // The payment of an unsaved quote has no quote, and importData() reads its store.
+            $cart->getPayment()->setQuote($cart)->importData(['method' => $method]);
+        } catch (LocalizedException $e) {
+            // The gateway is on, but refuses this cart (a country or amount rule).
+            return self::createFailed('method_unavailable');
+        }
+        $answer = self::refuseAddresses($cart);
+        if ($answer !== null) {
+            return $answer;
+        }
+        // Fail before an order exists when the shop has no MONEI key for the store view.
+        $this->apiClient->getMoneiSdk($storeId);
+
+        $cart->reserveOrderId();
+        $orderRef = (string) $cart->getReservedOrderId();
+        $isReserved = $this->attempts->reserve($checkoutId, $attempt, [
+            'increment_id' => $orderRef,
+            'store_id' => $storeId,
+            'mode' => $request['mode'],
+            'amount' => $calculated['quote']['totals']['total'],
+            'currency' => $calculated['quote']['currency'],
+            'method' => $method,
+            'lines_fingerprint' => self::cartFingerprint($cart),
+            'started_at' => $this->now(),
+        ]);
+        $row = $this->attempts->find($checkoutId, $attempt);
+        if (!$isReserved || $row === null) {
+            return $this->replay($row, $request['mode']) ?? self::refusal('unknown', $orderRef);
+        }
+        if ($this->now() >= $request['submitBefore']) {
+            $answer = self::refusal('unknown', $orderRef);
+            $this->close($row, $answer);
+
+            return $answer;
+        }
+
+        $order = null;
+        try {
+            // resolveItems keys the order items by quote item ID: unsaved items collide and lose their parent.
+            $cart->setIsActive(false);
+            $this->quoteRepository->save($cart);
+            $order = $this->cartManagement->submit($cart);
+        } catch (Throwable $e) {
+            $this->logger->warning('[Agent] Order submit failed', ['orderRef' => $orderRef, 'error' => $e->getMessage()]);
+            $order = null;
+        }
+        if (!$order instanceof Order) {
+            // submit() can throw after it placed the order.
+            $this->close($row, self::refusal('unknown', $orderRef));
+            $this->cancelOrder($row, $storeId);
+            $answer = $this->priceAgain($request, $storeId);
+            $this->close($row, $answer);
+
+            return $answer;
+        }
+
+        try {
+            $this->attempts->linkOrder($checkoutId, $attempt, (int) $order->getEntityId());
+            if (!self::isExpected($order, $request)) {
+                $answer = ['error' => 'total_changed'];
+                $this->closeAndCancel($row, $answer, (int) $order->getEntityId());
+
+                return $answer;
+            }
+            $row = $this->attempts->find($checkoutId, $attempt);
+        } catch (Throwable $e) {
+            $this->logger->error('[Agent] Order link failed', ['orderRef' => $orderRef, 'error' => $e->getMessage()]);
+            $answer = self::refusal('unknown', $orderRef);
+            $this->closeAndCancel($row, $answer, (int) $order->getEntityId());
+
+            return $answer;
+        }
+
+        return ['row' => $row, 'order' => $order, 'isRetry' => false];
+    }
+
+    /**
+     * Create the payment of a placed order and answer its outcome
+     *
+     * @param array $request
+     * @param array $row
+     * @param Order $order
+     * @param bool $isFresh False for the retry of a `blocked` attempt, which sent a create already
+     * @return array
+     */
+    private function create(array $request, array $row, Order $order, bool $isFresh): array
+    {
+        $checkoutId = $request['agentCheckoutId'];
+        $attempt = $request['attempt'];
+        $orderRef = $row['increment_id'];
+        if ($this->now() >= $request['submitBefore']) {
+            $answer = self::refusal('unknown', $orderRef);
+            if ($isFresh) {
+                $this->closeAndCancel($row, $answer, (int) $order->getEntityId());
+            }
+
+            return $answer;
+        }
+
+        $payment = null;
+        try {
+            $payment = $this->createPayment->submitAgentPayment(self::paymentData($request, $order));
+            $answer = (string) $payment->getId() === '' ? self::refusal('unknown', $orderRef) : null;
+        } catch (ApiException $e) {
+            $answer = self::createError($e, $orderRef);
+        } catch (Throwable $e) {
+            $this->logger->error('[Agent] Payment create failed', ['orderRef' => $orderRef, 'error' => $e->getMessage()]);
+            $answer = self::refusal('unknown', $orderRef);
+        }
+
+        if ($answer === null) {
+            $fields = [
+                'paymentId' => (string) $payment->getId(),
+                'amount' => (int) ($payment->getAmount() ?? $row['amount']),
+                'currency' => (string) ($payment->getCurrency() ?? $row['currency']),
+                'orderRef' => $orderRef,
+            ];
+            // false: the callback linked it first, or a later attempt closed this row by time.
+            if (!$this->attempts->finish($checkoutId, $attempt, AgentAttempts::STATE_FINISHED, $fields)) {
+                $this->attempts->linkPayment($checkoutId, $attempt, $fields);
+            }
+            $this->storePaymentId($order, $payment);
+
+            return $this->replay($this->attempts->find($checkoutId, $attempt), $request['mode'])
+                ?? self::refusal('unknown', $orderRef);
+        }
+
+        switch ($answer['error']) {
+            case 'unknown':
+                // A `blocked` row must stay `blocked`, so it is never closed by time.
+                $result = ['orderRef' => $orderRef] + (self::isBlocked($row) ? ['blocked' => true] : []);
+                $this->attempts->finish($checkoutId, $attempt, AgentAttempts::STATE_UNKNOWN, $result);
+                break;
+            case 'already_paid':
+            case 'pending_processing':
+                $this->attempts->block($checkoutId, $attempt);
+                break;
+            default:
+                $this->closeAndCancel($row, $answer, (int) $order->getEntityId());
+        }
+
+        return $answer;
+    }
+
+    /**
+     * Answer a stored attempt
+     *
+     * @param array|null $row
+     * @param string $mode The request's mode
+     * @return array|null Null when there is no row, or the row is `blocked`: its resubmit retries the create
+     */
+    private function replay(?array $row, string $mode): ?array
+    {
+        if ($row === null) {
+            return null;
+        }
+        if ($row['mode'] !== $mode) {
+            return ['error' => 'mode'];
+        }
+        $result = $row['result'];
+        $orderRef = $row['increment_id'];
+        if (isset($result['paymentId'])) {
+            $answer = [
+                'paymentId' => (string) $result['paymentId'],
+                'amount' => (int) $result['amount'],
+                'currency' => (string) $result['currency'],
+                'orderRef' => $orderRef,
+            ];
+            $order = $this->loadOrder($row['order_entity_id']);
+            if ($order !== null) {
+                $answer['orderPaid'] = self::isPaidBy($order, $answer['paymentId']);
+                $answer['orderUrl'] = (string) $this->storeManager->getStore((int) $row['store_id'])
+                    ->getUrl('sales/guest/form', ['_secure' => true, '_nosid' => true]);
+            }
+
+            return $answer;
+        }
+        if (!empty($result['closed'])) {
+            return $result['answer'] ?? self::refusal('unknown', $orderRef);
+        }
+        if ($row['state'] === AgentAttempts::STATE_CREATING) {
+            if (self::isBlocked($row)) {
+                return null;
+            }
+
+            return self::refusal($this->now() < $row['started_at'] + self::CREATE_WINDOW ? 'in_flight' : 'unknown', $orderRef);
+        }
+
+        return self::refusal('unknown', $orderRef);
+    }
+
+    /**
+     * Classify a row for the next attempt
+     *
+     * @param array $row
+     * @param array|null $payment ['status' => …, 'isConfirmable' => bool], or null when the fetch failed
+     * @return string
+     */
+    private function classify(array $row, ?array $payment): string
+    {
+        $result = $row['result'];
+        if (isset($result['paymentId'])) {
+            if ($payment === null) {
+                return self::OPEN_ATTEMPT;
+            }
+            if (in_array($payment['status'], self::PAID, true)) {
+                return self::PAID_ATTEMPT;
+            }
+            if (in_array($payment['status'], self::FAILED, true)) {
+                return self::FAILED_ATTEMPT;
+            }
+            // An unconfirmed card payment cannot charge the buyer: MONEI lets a new payment replace it.
+            return !empty($result['closed']) || ($payment['status'] === 'PENDING' && $payment['isConfirmable'])
+                ? self::CLOSED_ATTEMPT
+                : self::OPEN_ATTEMPT;
+        }
+
+        return !empty($result['closed']) || $this->now() >= $row['started_at'] + self::CLOSE_AFTER
+            ? self::CLOSED_ATTEMPT
+            : self::OPEN_ATTEMPT;
+    }
+
+    /**
+     * Fetch the payment of a row
+     *
+     * @param array $row
+     * @return array|null ['status' => …, 'isConfirmable' => bool]; null when the row has no payment or the fetch
+     *     failed
+     */
+    private function fetchPayment(array $row): ?array
+    {
+        $paymentId = $row['result']['paymentId'] ?? null;
+        if ($paymentId === null) {
+            return null;
+        }
+        try {
+            $payment = $this->apiClient->getMoneiSdk((int) $row['store_id'])->payments->get((string) $paymentId);
+        } catch (Throwable $e) {
+            $this->logger->warning('[Agent] Earlier payment fetch failed', [
+                'paymentId' => $paymentId,
+                'error' => $e->getMessage(),
+            ]);
+
+            return null;
+        }
+        $nextAction = $payment->getNextAction();
+
+        return [
+            'status' => (string) $payment->getStatus(),
+            'isConfirmable' => $nextAction !== null && $nextAction->getType() === 'CONFIRM',
+        ];
+    }
+
+    /**
+     * Mark a row closed, then cancel its order
+     *
+     * The mark comes first: a cancel with no mark reads as a merchant cancel.
+     *
+     * @param array $row
+     * @param array $answer
+     * @param int $orderEntityId
+     * @return void
+     */
+    private function closeAndCancel(array $row, array $answer, int $orderEntityId): void
+    {
+        $this->close($row, $answer);
+        $this->cancelOrder(['order_entity_id' => $orderEntityId] + $row, (int) $row['store_id']);
+    }
+
+    /**
+     * Close a row
+     *
+     * @param array $row
+     * @param array|null $answer The answer a replay of a row with no payment gets
+     * @return void
+     */
+    private function close(array $row, ?array $answer): void
+    {
+        $this->attempts->close($row['checkout_id'], (int) $row['attempt'], $answer);
+    }
+
+    /**
+     * Cancel the open order of a closed row under its order lock, which releases its stock
+     *
+     * @param array $row
+     * @param int $storeId
+     * @return string CANCEL_DONE also when there is nothing to cancel
+     */
+    private function cancelOrder(array $row, int $storeId): string
+    {
+        $orderRef = (string) $row['increment_id'];
+        if (!$this->orderLocks->lockOrder($orderRef)) {
+            // The row keeps its close mark: the next attempt or the cleanup cron cancels the order.
+            $this->logger->warning('[Agent] Order lock busy, cancel skipped', ['orderRef' => $orderRef]);
+
+            return self::CANCEL_BUSY;
+        }
+        try {
+            $order = $row['order_entity_id'] !== null
+                ? $this->loadOrder((int) $row['order_entity_id'])
+                : $this->loadOrderByRef($orderRef, $storeId);
+            if ($order === null
+                || !($order->getState() === Order::STATE_NEW
+                    || ($order->getState() === Order::STATE_PROCESSING && !self::isPaid($order)))) {
+                return self::CANCEL_DONE;
+            }
+            if (!$order->canCancel()) {
+                return self::CANCEL_REFUSED;
+            }
+            $order->cancel();
+            $order->addCommentToStatusHistory(
+                __('MONEI agent checkout: the attempt of this order is closed. The order is cancelled.')
+            );
+            $this->orderRepository->save($order);
+
+            return self::CANCEL_DONE;
+        } finally {
+            $this->orderLocks->unlockOrder($orderRef);
+        }
+    }
+
+    /**
+     * Store the payment ID and mode on a fresh copy of the order, under its order lock
+     *
+     * When the lock is busy, the payment's own callback holds it and writes the payment ID itself.
+     *
+     * @param Order $order
+     * @param Payment $payment
+     * @return void
+     */
+    private function storePaymentId(Order $order, Payment $payment): void
+    {
+        $orderRef = (string) $order->getIncrementId();
+        $paymentId = (string) $payment->getId();
+        if (!$this->orderLocks->lockOrder($orderRef)) {
+            $this->logger->warning('[Agent] Order lock busy, payment ID not stored', [
+                'orderRef' => $orderRef,
+                'paymentId' => $paymentId,
+            ]);
+
+            return;
+        }
+        try {
+            $fresh = $this->loadOrder((int) $order->getEntityId());
+            $stored = $fresh !== null ? (string) $fresh->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID) : '';
+            if ($fresh === null || ($stored !== '' && $stored !== $paymentId)) {
+                return;
+            }
+            $fresh->setData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID, $paymentId);
+            $fresh->getPayment()->setAdditionalInformation(PaymentInfoInterface::PAYMENT_ID, $paymentId);
+            CreatePayment::storePaymentMode($payment, $fresh->getPayment());
+            $this->orderRepository->save($fresh);
+        } catch (Throwable $e) {
+            $this->logger->error('[Agent] Payment ID not stored', [
+                'orderRef' => $orderRef,
+                'paymentId' => $paymentId,
+                'error' => $e->getMessage(),
+            ]);
+        } finally {
+            $this->orderLocks->unlockOrder($orderRef);
+        }
+    }
+
+    /**
+     * Price the request again after a failed submit
+     *
+     * @param array $request
+     * @param int $storeId
+     * @return array `out_of_stock` when a line cannot be sold now, else `total_changed`
+     */
+    private function priceAgain(array $request, int $storeId): array
+    {
+        try {
+            $codes = array_column($this->catalog->calculate($request, $storeId)['quote']['messages'], 'code');
+        } catch (Throwable $e) {
+            return ['error' => 'total_changed'];
+        }
+
+        return array_intersect($codes, ['out_of_stock', 'not_found']) !== []
+            ? self::outOfStock()
+            : ['error' => 'total_changed'];
+    }
+
+    /**
+     * Set what submit() needs for a guest
+     *
+     * Duplicated from ExpressCheckout::prepareCheckoutMethod, plus the customer name, as placeOrder() sets it.
+     *
+     * @param Quote $cart
+     * @param string $email
+     * @return void
+     */
+    private function prepareGuest(Quote $cart, string $email): void
+    {
+        $billing = $cart->getBillingAddress();
+        $cart->setCheckoutMethod(Onepage::METHOD_GUEST)
+            ->setCustomerId(null)
+            ->setCustomerEmail($email)
+            ->setCustomerIsGuest(true)
+            ->setCustomerGroupId(GroupInterface::NOT_LOGGED_IN_ID)
+            ->setCustomerFirstname($billing->getFirstname())
+            ->setCustomerLastname($billing->getLastname());
+    }
+
+    /**
+     * Load an order from the database, not from a cache
+     *
+     * @param int|null $entityId
+     * @return Order|null
+     */
+    private function loadOrder(?int $entityId): ?Order
+    {
+        if ($entityId === null) {
+            return null;
+        }
+        $order = $this->orderFactory->create();
+        // @phpstan-ignore-next-line
+        $order->load($entityId);
+
+        return $order->getId() ? $order : null;
+    }
+
+    /**
+     * Load an order by its increment ID in one store view
+     *
+     * @param string $incrementId
+     * @param int $storeId
+     * @return Order|null
+     */
+    private function loadOrderByRef(string $incrementId, int $storeId): ?Order
+    {
+        $order = $this->orderFactory->create()->loadByIncrementIdAndStoreId($incrementId, $storeId);
+
+        return $order->getId() ? $order : null;
+    }
+
+    /**
+     * Get now as a Unix timestamp
+     *
+     * @return int
+     */
+    private function now(): int
+    {
+        return (int) $this->clock->gmtTimestamp();
+    }
+
+    /**
+     * Refuse a priced request that the order cannot charge as accepted
+     *
+     * @param array $quote
+     * @param Quote $cart
+     * @param array $request
+     * @return array|null
+     */
+    private static function refuseQuote(array $quote, Quote $cart, array $request): ?array
+    {
+        $codes = array_column($quote['messages'], 'code');
+        if (array_intersect($codes, ['out_of_stock', 'not_found']) !== []) {
+            return self::outOfStock();
+        }
+        if (in_array('no_shipping', $codes, true) || (!$cart->isVirtual() && !isset($request['selectedShipping']))) {
+            return ['error' => 'total_changed', 'message' => (string) __('Choose an available shipping option.')];
+        }
+        if ($quote['totals']['total'] !== $request['expectedTotal'] || $quote['currency'] !== $request['currency']) {
+            return ['error' => 'total_changed'];
+        }
+
+        return null;
+    }
+
+    /**
+     * Refuse addresses that Magento would refuse at submit
+     *
+     * @param Quote $cart
+     * @return array|null
+     */
+    private static function refuseAddresses(Quote $cart): ?array
+    {
+        $addresses = [$cart->getBillingAddress()];
+        if (!$cart->isVirtual()) {
+            $addresses[] = $cart->getShippingAddress();
+        }
+        foreach ($addresses as $address) {
+            $errors = $address->validate();
+            if ($errors !== true) {
+                $messages = is_array($errors) ? array_map('strval', $errors) : [(string) $errors];
+
+                return ['error' => 'total_changed', 'message' => implode(' ', $messages)];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Check the order charges what MONEI accepted
+     *
+     * @param Order $order
+     * @param array $request
+     * @return bool
+     */
+    private static function isExpected(Order $order, array $request): bool
+    {
+        return self::cents((float) $order->getBaseGrandTotal()) === $request['expectedTotal']
+            && (string) $order->getBaseCurrencyCode() === $request['currency'];
+    }
+
+    /**
+     * Build the create data of an attempt from its placed order
+     *
+     * @param array $request
+     * @param Order $order
+     * @return array The keys that CreatePayment::submitAgentPayment reads
+     */
+    private static function paymentData(array $request, Order $order): array
+    {
+        $buyer = $request['buyer'];
+        $billing = $order->getBillingAddress();
+        $shipping = $order->getIsVirtual() ? $billing : ($order->getShippingAddress() ?? $billing);
+        $data = [
+            'amount' => self::cents((float) $order->getBaseGrandTotal()),
+            'currency' => (string) $order->getBaseCurrencyCode(),
+            'order_id' => (string) $order->getIncrementId(),
+            'customer' => ['name' => $buyer['name'], 'email' => $buyer['email']]
+                + (isset($buyer['phone']) ? ['phone' => $buyer['phone']] : []),
+            'shipping_details' => self::addressDetails($shipping),
+            'billing_details' => self::addressDetails($billing),
+            'metadata' => ['agentCheckoutId' => $request['agentCheckoutId'], 'attempt' => $request['attempt']],
+        ];
+        if (isset($request['bizumPhone'])) {
+            $data['allowed_payment_methods'] = ['bizum'];
+            $data['payment_method'] = ['bizum' => ['phone_number' => $request['bizumPhone']]];
+        } else {
+            $data['allowed_payment_methods'] = ['card'];
+            $data['session_id'] = $request['sessionId'];
+        }
+
+        return $data;
+    }
+
+    /**
+     * Map an order address to the MONEI address that CreatePayment sends
+     *
+     * @param OrderAddressInterface|null $address
+     * @return array
+     */
+    private static function addressDetails(?OrderAddressInterface $address): array
+    {
+        if ($address === null) {
+            return [];
+        }
+        $street = (array) $address->getStreet();
+        $details = [
+            'country' => $address->getCountryId(),
+            'city' => $address->getCity(),
+            'line1' => $street[0] ?? '',
+            'zip' => $address->getPostcode(),
+            'state' => $address->getRegion(),
+        ];
+        if (($street[1] ?? '') !== '') {
+            $details['line2'] = $street[1];
+        }
+
+        // CreatePayment sends only the address of the details.
+        return ['address' => $details];
+    }
+
+    /**
+     * Map a create error (contract v1.2 "Errors"): unknown, then the duplicate messages, then create_failed
+     *
+     * @param ApiException $e
+     * @param string $orderRef
+     * @return array
+     */
+    private static function createError(ApiException $e, string $orderRef): array
+    {
+        $status = (int) $e->getCode();
+        if ($status < 400 || $status === 408 || $status >= 500) {
+            return self::refusal('unknown', $orderRef);
+        }
+        $raw = $e->getResponseBody();
+        $body = is_string($raw) ? json_decode($raw, true) : json_decode((string) json_encode($raw), true);
+        $body = is_array($body) ? $body : [];
+        $message = strtolower(is_string($body['message'] ?? null) ? $body['message'] : '');
+        if (preg_match('/has already been (?:paid|authorized)\b/', $message)) {
+            return self::refusal('already_paid', $orderRef);
+        }
+        if (strpos($message, 'is pending processing') !== false) {
+            return self::refusal('pending_processing', $orderRef);
+        }
+        $code = is_string($body['status'] ?? null) && $body['status'] !== '' ? $body['status'] : (string) $status;
+
+        return ['error' => 'create_failed', 'code' => $code, 'statusCode' => (string) $status];
+    }
+
+    /**
+     * Get the lines fingerprint of a priced cart
+     *
+     * @param Quote $cart
+     * @return string
+     */
+    private static function cartFingerprint(Quote $cart): string
+    {
+        $lines = [];
+        foreach ($cart->getAllVisibleItems() as $item) {
+            $child = $item->getOptionByCode('simple_product');
+            $lines[] = [
+                (string) ($child ? $child->getValue() : $item->getProductId()),
+                (int) round((float) $item->getQty()),
+            ];
+        }
+        $address = $cart->getShippingAddress();
+
+        return self::fingerprint(
+            $lines,
+            $cart->isVirtual() ? '' : (string) $address->getShippingMethod(),
+            $cart->isVirtual() ? '' : (string) $address->getShippingDescription()
+        );
+    }
+
+    /**
+     * Hash the sorted lines and the shipping method and label (contract "Earlier attempt success")
+     *
+     * @param array<int, array{0: string, 1: int}> $lines
+     * @param string $method
+     * @param string $label
+     * @return string
+     */
+    private static function fingerprint(array $lines, string $method, string $label): string
+    {
+        sort($lines);
+
+        return hash('sha256', (string) json_encode([$lines, $method, $label]));
+    }
+
+    /**
+     * Check an order is paid: processing or complete, and nothing due
+     *
+     * A PENDING callback also sets processing, so the state alone is not enough.
+     *
+     * @param Order|null $order
+     * @return bool
+     */
+    private static function isPaid(?Order $order): bool
+    {
+        return $order !== null
+            && in_array($order->getState(), [Order::STATE_PROCESSING, Order::STATE_COMPLETE], true)
+            && (float) $order->getBaseTotalDue() <= 0.0;
+    }
+
+    /**
+     * Check an order is paid by a payment (contract "Replay and orderPaid")
+     *
+     * The order's succeeded-payment record is its MONEI payment ID while its stored status is SUCCEEDED. A paid
+     * order with no record was paid by hand, and counts for every payment.
+     *
+     * @param Order $order
+     * @param string $paymentId
+     * @return bool
+     */
+    private static function isPaidBy(Order $order, string $paymentId): bool
+    {
+        if (!self::isPaid($order)) {
+            return false;
+        }
+        $payment = $order->getPayment();
+        $status = $payment ? $payment->getAdditionalInformation(PaymentInfoInterface::PAYMENT_STATUS) : null;
+        $record = $status === 'SUCCEEDED'
+            ? (string) $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID)
+            : '';
+
+        return $record === '' || $record === $paymentId;
+    }
+
+    /**
+     * Check a row got a duplicate refusal and is not closed
+     *
+     * @param array $row
+     * @return bool
+     */
+    private static function isBlocked(array $row): bool
+    {
+        return !empty($row['result']['blocked']) && empty($row['result']['closed']);
+    }
+
+    /**
+     * Convert a base-currency amount to cents, as PaymentAmountMatcher does
+     *
+     * @param float $amount
+     * @return int
+     */
+    private static function cents(float $amount): int
+    {
+        return (int) round($amount * 100);
+    }
+
+    /**
+     * Build a refusal that carries the order reference
+     *
+     * @param string $code
+     * @param string $orderRef
+     * @return array
+     */
+    private static function refusal(string $code, string $orderRef): array
+    {
+        return ['error' => $code, 'orderRef' => $orderRef];
+    }
+
+    /**
+     * Build a local `create_failed` refusal
+     *
+     * @param string $code
+     * @return array
+     */
+    private static function createFailed(string $code): array
+    {
+        return ['error' => 'create_failed', 'code' => $code, 'statusCode' => $code];
+    }
+
+    /**
+     * Build the `out_of_stock` refusal
+     *
+     * @return array
+     */
+    private static function outOfStock(): array
+    {
+        return ['error' => 'out_of_stock', 'message' => (string) __('A requested item or quantity is unavailable.')];
+    }
+}

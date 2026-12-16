@@ -198,6 +198,7 @@ trait RegistrationFakes
             $store->method('isUseStoreInUrl')->willReturnCallback(fn () => $this->storeInUrl);
             // What a cron run builds with rewrites off: the script name in place of index.php.
             $store->method('getBaseUrl')->willReturn('https://shop.example/magento/');
+            $store->method('getUrl')->willReturnCallback(fn ($route) => $this->linkUrls[$storeId] . $route . '/');
             $stores[$storeId] = $store;
         }
         $websites = [];

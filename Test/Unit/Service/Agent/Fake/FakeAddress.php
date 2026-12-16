@@ -20,6 +20,11 @@ class FakeAddress extends Address
     public array $rates = [];
 
     /**
+     * @var string[] The errors of validate(); none means valid
+     */
+    public array $errors = [];
+
+    /**
      * Skip Magento's constructor: the fake needs none of its services
      */
     public function __construct()
@@ -34,6 +39,14 @@ class FakeAddress extends Address
     public function collectShippingRates()
     {
         return $this;
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function validate()
+    {
+        return $this->errors === [] ? true : $this->errors;
     }
 
     /**
