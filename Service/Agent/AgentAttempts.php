@@ -249,16 +249,49 @@ class AgentAttempts
     }
 
     /**
+     * Link a payment to an attempt that has none: state `finished`, and the payment in the result
+     *
+     * A closed row keeps its `closed` mark. Its stored `answer` and a `blocked` mark go: a replay now answers the
+     * payment. The callback and a create that returns after the row was closed both link this way.
+     *
+     * @param string $checkoutId
+     * @param int $attempt
+     * @param array $payment paymentId, amount, currency
+     * @return bool True when the row got the payment; false when it has a payment already or does not exist.
+     */
+    public function linkPayment(string $checkoutId, int $attempt, array $payment): bool
+    {
+        return $this->mergeResult(
+            $checkoutId,
+            $attempt,
+            static function (array $result, array $row) use ($payment): ?array {
+                if (isset($result['paymentId'])) {
+                    return null;
+                }
+                unset($result['answer'], $result['blocked']);
+
+                return [
+                    'paymentId' => (string) $payment['paymentId'],
+                    'amount' => (int) $payment['amount'],
+                    'currency' => (string) $payment['currency'],
+                    'orderRef' => $row['increment_id'],
+                ] + $result;
+            },
+            ['state' => self::STATE_FINISHED]
+        );
+    }
+
+    /**
      * Change the result of a row under a row lock
      *
      * The payment callback can write the payment ID between a plain read and write, so the row is locked first.
      *
      * @param string $checkoutId
      * @param int $attempt
-     * @param callable $change Takes the decoded result and returns the new one.
+     * @param callable $change Takes the decoded result and the row, and returns the new result, or null to keep it.
      * @param array $bind Other columns to set.
      * @param string|null $from Change the row only while it is in this state.
-     * @return void
+     * @return bool True when the row changed.
      */
     private function mergeResult(
         string $checkoutId,
@@ -266,7 +299,7 @@ class AgentAttempts
         callable $change,
         array $bind,
         ?string $from = null
-    ): void {
+    ): bool {
         $connection = $this->connection();
         $connection->beginTransaction();
         try {
@@ -276,14 +309,17 @@ class AgentAttempts
                 ->where('attempt = ?', $attempt)
                 ->forUpdate(true);
             $row = $this->normalise($connection->fetchRow($select));
-            if ($row !== null && ($from === null || $row['state'] === $from)) {
-                $connection->update(
-                    $this->table(),
-                    $bind + ['result' => json_encode($change($row['result']))],
-                    $this->key($checkoutId, $attempt)
-                );
-            }
+            $result = $row !== null && ($from === null || $row['state'] === $from)
+                ? $change($row['result'], $row)
+                : null;
+            $changed = $result !== null && $connection->update(
+                $this->table(),
+                $bind + ['result' => json_encode($result)],
+                $this->key($checkoutId, $attempt)
+            ) > 0;
             $connection->commit();
+
+            return $changed;
         } catch (\Throwable $e) {
             $connection->rollBack();
             throw $e;
