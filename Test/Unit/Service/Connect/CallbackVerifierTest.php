@@ -526,6 +526,46 @@ class CallbackVerifierTest extends VerifierTestCase
     }
 
     /**
+     * Bug: after the merchant switches the mode, the unsigned callback of a payment made in the old mode is fetched
+     * with the new mode's key (404, a 503 for days) or refused, so its paid order never settles; or a payment of the
+     * other mode settles the order. The body's `livemode` is not proven: it only picks the key to fetch with.
+     *
+     * @dataProvider fetchedPaymentModes
+     */
+    public function testAnUnsignedCallbackIsCheckedAgainstTheModeOfTheOrdersPayment(
+        string $storeMode,
+        ?string $paymentMode,
+        array $body,
+        bool $isLive,
+        array $expected
+    ): void {
+        $this->config = [
+            self::STORE . 'mode' => $storeMode,
+            self::STORE . 'production_api_key' => 'mk_live_key',
+            self::STORE . 'test_api_key' => self::KEY,
+        ];
+        $this->orders = ['000000101' => ['paymentId' => '', 'paymentMode' => $paymentMode]];
+        $this->remote = self::paymentFields('SUCCEEDED', ['livemode' => $isLive]);
+
+        $decision = $this->verifier()->verify(self::body(self::paymentFields('SUCCEEDED', $body)), null);
+
+        $this->assertSame($expected, [$this->fetches[0][0], $decision['status'], $decision['reason']]);
+    }
+
+    public function fetchedPaymentModes(): array
+    {
+        $noLivemode = ['livemode' => null];
+
+        return [
+            'made in test, store now live, no livemode in the body' => ['2', 'test', $noLivemode, false, [self::KEY, 200, 'ok']],
+            'made in test, store now live' => ['2', 'test', [], false, [self::KEY, 200, 'ok']],
+            'made in live, store now test, a live payment' => ['1', 'live', $noLivemode, true, ['mk_live_key', 200, 'ok']],
+            'made in live, a test payment' => ['1', 'live', [], false, [self::KEY, 200, 'livemode']],
+            'no stored mode: the store mode decides' => ['2', null, ['livemode' => true], false, ['mk_live_key', 200, 'livemode']],
+        ];
+    }
+
+    /**
      * Bug: the callback is matched to an order of another store with the same increment id (increment ids repeat
      * across stores), or checked with the request store's credentials, so a payment of website A settles an order
      * of website B, or a store with its own key fetches with another store's key and answers 503 for days.
