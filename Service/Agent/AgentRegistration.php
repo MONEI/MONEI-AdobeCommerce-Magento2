@@ -600,7 +600,7 @@ class AgentRegistration
         $curl = $this->curlFactory->create();
         $curl->setTimeout(self::TIMEOUT);
         $curl->setOption(CURLOPT_FOLLOWLOCATION, false);
-        $curl->setHeaders($headers);
+        $curl->setHeaders($headers + ['User-Agent' => $this->apiClient->getUserAgent()]);
         $url = $this->apiClient->apiBaseUrl() . $path;
         try {
             if ($method === 'GET') {
@@ -758,7 +758,7 @@ class AgentRegistration
      * @param string $mode
      * @return bool
      */
-    private function isConnectScope(string $scope, int $scopeId, string $mode): bool
+    public function isConnectScope(string $scope, int $scopeId, string $mode): bool
     {
         return strpos((string) $this->committed(ConnectService::path($mode, 'api_key'), $scope, $scopeId), 'mk_') === 0;
     }
@@ -782,7 +782,7 @@ class AgentRegistration
      * @param int $scopeId
      * @return string live or test
      */
-    private function mode(string $scope, int $scopeId): string
+    public function mode(string $scope, int $scopeId): string
     {
         return (int) $this->inherited('payment/monei/mode', $scope, $scopeId) === Mode::MODE_TEST ? 'test' : 'live';
     }

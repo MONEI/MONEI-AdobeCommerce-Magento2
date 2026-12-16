@@ -23,6 +23,7 @@ use Monei\MoneiPayment\Service\Connect\CallbackUrl;
 use Monei\MoneiPayment\Service\Connect\ConnectService;
 use Monei\MoneiPayment\Service\Connect\LockedCredentials;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\RegistrationFakes;
 use Monei\MoneiPayment\Test\Unit\Service\Connect\MemoryFlagStore;
 use PHPUnit\Framework\TestCase;
 
@@ -33,6 +34,13 @@ use PHPUnit\Framework\TestCase;
  */
 class StartTest extends TestCase
 {
+    use RegistrationFakes;
+
+    protected function setUp(): void
+    {
+        $this->setUpRegistrationFakes();
+    }
+
     private const CALLBACK = 'https://shop.example/monei/payment/connect/';
 
     private string $location = '';
@@ -82,7 +90,8 @@ class StartTest extends TestCase
             $dateTime,
             $this->createMock(Logger::class),
             $this->createMock(LockedCredentials::class),
-            $this->createMock(\Magento\Store\Model\StoreManagerInterface::class)
+            $this->createMock(\Magento\Store\Model\StoreManagerInterface::class),
+            $this->registration()
         );
 
         (new Start($context, $service, new CallbackUrl($url, $storeManager)))->execute();
@@ -125,7 +134,8 @@ class StartTest extends TestCase
             $this->createMock(DateTime::class),
             $this->createMock(Logger::class),
             $this->createMock(LockedCredentials::class),
-            $this->createMock(\Magento\Store\Model\StoreManagerInterface::class)
+            $this->createMock(\Magento\Store\Model\StoreManagerInterface::class),
+            $this->registration()
         );
 
         (new Start($context, $service, new CallbackUrl($this->createMock(Url::class), $storeManager)))->execute();

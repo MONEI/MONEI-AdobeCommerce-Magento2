@@ -27,7 +27,7 @@ class DisconnectTest extends TestCase
 {
     /**
      * Bug: a disconnect on a store view's page clears the default scope, so every other store loses its keys and
-     * the store view keeps its own.
+     * the store view keeps its own; or the admin does not learn that MONEI may still advertise its agent shop.
      */
     public function testDisconnectClearsTheScopeOfTheRequest(): void
     {
@@ -40,10 +40,14 @@ class DisconnectTest extends TestCase
         $context = $this->createMock(Context::class);
         $context->method('getRequest')->willReturn($request);
         $context->method('getResultRedirectFactory')->willReturn($redirectFactory);
-        $context->method('getMessageManager')->willReturn($this->createMock(ManagerInterface::class));
+        $messages = $this->createMock(ManagerInterface::class);
+        $messages->expects($this->once())->method('addErrorMessage')->with(
+            'MONEI may still advertise the agent shop https://shops.monei.com/as_1. Revoke the old key in the MONEI Dashboard.'
+        );
+        $context->method('getMessageManager')->willReturn($messages);
         $service = $this->createMock(ConnectService::class);
         $service->expects($this->once())->method('disconnect')->with('stores', 3)
-            ->willReturn(['cleared' => ['live'], 'locked' => []]);
+            ->willReturn(['cleared' => ['live'], 'locked' => [], 'advertised' => ['https://shops.monei.com/as_1']]);
         $website = $this->createMock(Website::class);
         $website->method('getId')->willReturn(1);
         $store = $this->createMock(Store::class);
@@ -103,7 +107,7 @@ class DisconnectTest extends TestCase
         $context->method('getResultRedirectFactory')->willReturn($redirectFactory);
         $context->method('getMessageManager')->willReturn($messages);
         $service = $this->createMock(ConnectService::class);
-        $service->method('disconnect')->with('default', 0)->willReturn(['cleared' => [], 'locked' => ['live']]);
+        $service->method('disconnect')->with('default', 0)->willReturn(['cleared' => [], 'locked' => ['live'], 'advertised' => []]);
 
         (new Disconnect($context, $service, new CallbackUrl($this->createMock(Url::class), $this->createMock(StoreManagerInterface::class))))->execute();
     }

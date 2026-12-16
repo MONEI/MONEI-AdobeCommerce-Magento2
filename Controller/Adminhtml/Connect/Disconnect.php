@@ -77,6 +77,11 @@ class Disconnect extends Action implements HttpPostActionInterface
         foreach ($result['locked'] as $mode) {
             $this->messageManager->addWarningMessage(ConnectService::message($mode, 'locked'));
         }
+        foreach ($result['advertised'] as $name) {
+            $this->messageManager->addErrorMessage(
+                __('MONEI may still advertise the agent shop %1. Revoke the old key in the MONEI Dashboard.', $name)
+            );
+        }
 
         return $this->resultRedirectFactory->create()->setPath(
             'adminhtml/system_config/edit',

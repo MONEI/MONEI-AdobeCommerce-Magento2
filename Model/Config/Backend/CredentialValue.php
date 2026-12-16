@@ -22,10 +22,12 @@ use Magento\Framework\Model\Context;
 use Magento\Framework\Model\ResourceModel\AbstractResource;
 use Magento\Framework\Registry;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface as ModuleConfig;
+use Monei\MoneiPayment\Service\Agent\AgentRegistration;
 use Monei\MoneiPayment\Service\Connect\ConnectService;
 
 /**
- * A config field that Connect and Disconnect also change: the API keys, the account IDs and the mode.
+ * A config field that Connect and Disconnect also change: the API keys, the account IDs, the mode and the "Sell
+ * through AI agents" toggle.
  *
  * Connect opens in a new tab, so the settings page loaded before a Connect or a Disconnect still posts the old
  * values. The page posts the fingerprint of each mode's key in use (ConnectButton). When a mode's key changed since
@@ -44,6 +46,7 @@ class CredentialValue extends Value
         ModuleConfig::PRODUCTION_API_KEY => ['live'],
         ModuleConfig::PRODUCTION_ACCOUNT_ID => ['live'],
         ModuleConfig::MODE => ['live', 'test'],
+        AgentRegistration::TOGGLE_PATH => ['live', 'test'],
     ];
 
     /**
@@ -59,7 +62,7 @@ class CredentialValue extends Value
     /**
      * @var MessageManager
      */
-    private MessageManager $messageManager;
+    protected MessageManager $messageManager;
 
     /**
      * @param Context $context

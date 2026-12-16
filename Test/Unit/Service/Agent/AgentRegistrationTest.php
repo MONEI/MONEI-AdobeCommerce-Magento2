@@ -4,109 +4,28 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Service\Agent;
 
-use Magento\Framework\App\CacheInterface;
-use Magento\Framework\App\Config\ScopeConfigInterface;
-use Magento\Framework\App\ProductMetadataInterface;
-use Magento\Framework\App\ResourceConnection;
-use Magento\Framework\HTTP\Client\CurlFactory;
-use Magento\Framework\Lock\LockManagerInterface;
-use Magento\Store\Model\Store;
-use Magento\Store\Model\StoreManagerInterface;
-use Magento\Store\Model\Website;
-use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Model\Config\Source\ModuleVersion;
-use Monei\MoneiPayment\Service\Agent\AgentRegistration;
-use Monei\MoneiPayment\Service\Api\MoneiApiClient;
-use Monei\MoneiPayment\Service\Logger;
-use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\FakeCurl;
-use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\MemoryConfigAdapter;
-use Monei\MoneiPayment\Test\Unit\Service\Connect\MemoryFlagStore;
+use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\RegistrationFakes;
 use PHPUnit\Framework\TestCase;
 
 /**
  * Contract test 18 (registration part): the PUT /agent-shops/self calls, the stored state and the retry rule.
  *
- * Edges faked: the curl client, the Magento cache, the lock, the flag table, committed core_config_data (the DB
- * adapter) and the config cache (ScopeConfigInterface), kept apart so a read of the wrong one fails.
- * Stores 1 and 2 are in website 1 (default store 1), store 3 in website 2. Every test names the bug it catches.
+ * The edges are faked as RegistrationFakes describes. Every test names the bug it catches.
  */
 class AgentRegistrationTest extends TestCase
 {
+    use RegistrationFakes;
+
     private const PROD_PUT = 'https://api.monei.com/v1/agent-shops/self';
     private const TEST_KEY = 'payment/monei/test_api_key';
     private const TEST_SECRET = 'payment/monei/test_signing_secret';
-    private const LIVE_KEY = 'payment/monei/production_api_key';
-    private const LIVE_SECRET = 'payment/monei/production_signing_secret';
     private const TOGGLE = 'payment/monei/agent_enabled';
     private const MODE = 'payment/monei/mode';
-
-    /**
-     * @var MemoryFlagStore
-     */
-    private MemoryFlagStore $flags;
-
-    /**
-     * @var MemoryConfigAdapter
-     */
-    private MemoryConfigAdapter $db;
-
-    /**
-     * The config cache, keyed "<scope>/<scope id>/<path>"
-     *
-     * @var array<string, string>
-     */
-    private array $cachedConfig = [];
-
-    /**
-     * Magento cache entries: [data, lifetime]
-     *
-     * @var array<string, array{0: string, 1: int|null}>
-     */
-    private array $cache = [];
-
-    /**
-     * @var array[]
-     */
-    private array $requests = [];
-
-    /**
-     * @var callable(array): array{0: int, 1: string}
-     */
-    private $server;
-
-    /**
-     * The secure link base URL of each store view
-     *
-     * @var array<int, string>
-     */
-    private array $linkUrls = [
-        1 => 'https://shop.example/',
-        2 => 'https://shop.example/',
-        3 => 'https://outlet.example/',
-    ];
-
-    /**
-     * @var bool web/seo/use_rewrites
-     */
-    private bool $rewrites = true;
-
-    /**
-     * @var bool Store codes in URLs
-     */
-    private bool $storeInUrl = false;
-
-    /**
-     * @var bool
-     */
-    private bool $lockFree = true;
+    private const USER_AGENT = 'MONEI/Magento2/3.4.5 (Magento v2.4.8-p1; PHP v' . PHP_VERSION . ')';
 
     protected function setUp(): void
     {
-        putenv('MONEI_API_ENVIRONMENT');
-        $this->flags = new MemoryFlagStore();
-        $this->db = new MemoryConfigAdapter();
-        $this->db->rows['default/0/' . self::MODE] = '1';
-        $this->server = $this->monei(200);
+        $this->setUpRegistrationFakes();
     }
 
     protected function tearDown(): void
@@ -116,7 +35,8 @@ class AgentRegistrationTest extends TestCase
 
     /**
      * Bug: a wrong host, path, method, header or field name, a redirect followed to another host, no timeout, or
-     * no copy of the signing secret, so MONEI signs with a key the shop cannot verify.
+     * no copy of the signing secret, so MONEI signs with a key the shop cannot verify; or no SDK User-Agent, so
+     * MONEI cannot tell which module version sent a call.
      */
     public function testRegisterSendsTheLiteralPutAndKeepsTheShopAndTheSecretCopy(): void
     {
@@ -129,11 +49,16 @@ class AgentRegistrationTest extends TestCase
         $this->assertSame([[
             'method' => 'PUT',
             'url' => self::PROD_PUT,
-            'headers' => ['Authorization' => 'mk_test_a', 'Content-Type' => 'application/json'],
+            'headers' => [
+                'Authorization' => 'mk_test_a',
+                'Content-Type' => 'application/json',
+                'User-Agent' => self::USER_AGENT,
+            ],
             'body' => '{"installPrefix":"","enabled":true}',
             'timeout' => 4,
             'followRedirects' => false,
         ]], $this->puts());
+        $this->assertSame(['User-Agent' => self::USER_AGENT], $this->requests[0]['headers']);
         $expected = [
             'scope' => 'default',
             'scopeId' => 0,
@@ -598,196 +523,5 @@ class AgentRegistrationTest extends TestCase
 
         $this->assertSame([], $this->puts());
         $this->assertSame('default/0', $registration->state('websites', 1, 'test')['duplicateOf']);
-    }
-
-    /**
-     * Get a registration over the fake edges
-     *
-     * @return AgentRegistration
-     */
-    private function registration(): AgentRegistration
-    {
-        $curlFactory = $this->createMock(CurlFactory::class);
-        $curlFactory->method('create')->willReturnCallback(function () {
-            return new FakeCurl(function (array $request): array {
-                $this->requests[] = $request;
-                return ($this->server)($request);
-            });
-        });
-
-        $cache = $this->createMock(CacheInterface::class);
-        $cache->method('load')->willReturnCallback(fn ($id) => $this->cache[$id][0] ?? false);
-        $cache->method('save')->willReturnCallback(function ($data, $id, $tags = [], $lifetime = null) {
-            $this->cache[$id] = [$data, $lifetime];
-            return true;
-        });
-        $cache->method('remove')->willReturnCallback(function ($id) {
-            unset($this->cache[$id]);
-            return true;
-        });
-
-        $lock = $this->createMock(LockManagerInterface::class);
-        $lock->method('lock')->willReturnCallback(fn () => $this->lockFree);
-        $lock->method('unlock')->willReturn(true);
-
-        $resource = $this->createMock(ResourceConnection::class);
-        $resource->method('getConnection')->willReturn($this->db);
-        $resource->method('getTableName')->willReturnArgument(0);
-
-        $scopeConfig = $this->createMock(ScopeConfigInterface::class);
-        $scopeConfig->method('getValue')->willReturnCallback(
-            fn ($path, $scope = 'default', $code = null) =>
-                $this->cachedConfig[$scope . '/' . (int) $code . '/' . $path]
-                ?? $this->cachedConfig['default/0/' . $path]
-                ?? null
-        );
-
-        $apiClient = new MoneiApiClient(
-            $this->createMock(StoreManagerInterface::class),
-            $this->createMock(MoneiPaymentModuleConfigInterface::class),
-            $this->createMock(Logger::class),
-            $this->createMock(ModuleVersion::class),
-            $this->createMock(ProductMetadataInterface::class)
-        );
-
-        return new AgentRegistration(
-            $curlFactory,
-            $cache,
-            $lock,
-            $this->flags,
-            $resource,
-            $scopeConfig,
-            $this->storeManager(),
-            $apiClient,
-            $this->createMock(Logger::class)
-        );
-    }
-
-    /**
-     * Get a store manager with stores 1 and 2 in website 1 and store 3 in website 2
-     *
-     * @return StoreManagerInterface
-     */
-    private function storeManager(): StoreManagerInterface
-    {
-        $stores = [];
-        foreach ([1 => 1, 2 => 1, 3 => 2] as $storeId => $websiteId) {
-            $store = $this->createMock(Store::class);
-            $store->method('getId')->willReturn($storeId);
-            $store->method('getWebsiteId')->willReturn($websiteId);
-            $store->method('getCode')->willReturn($storeId === 1 ? 'default' : 'store' . $storeId);
-            $store->method('getConfig')->willReturnCallback(fn ($path) => [
-                'web/secure/base_link_url' => $this->linkUrls[$storeId],
-                'web/unsecure/base_link_url' => 'http://wrong.example/',
-                'web/seo/use_rewrites' => $this->rewrites ? '1' : '0',
-            ][$path] ?? null);
-            $store->method('isUseStoreInUrl')->willReturnCallback(fn () => $this->storeInUrl);
-            // What a cron run builds with rewrites off: the script name in place of index.php.
-            $store->method('getBaseUrl')->willReturn('https://shop.example/magento/');
-            $stores[$storeId] = $store;
-        }
-        $websites = [];
-        foreach ([1 => 1, 2 => 3] as $websiteId => $defaultStoreId) {
-            $website = $this->createMock(Website::class);
-            $website->method('getId')->willReturn($websiteId);
-            $website->method('getDefaultStore')->willReturn($stores[$defaultStoreId]);
-            $websites[$websiteId] = $website;
-        }
-        $storeManager = $this->createMock(StoreManagerInterface::class);
-        $storeManager->method('getStore')->willReturnCallback(fn ($id) => $stores[(int) $id]);
-        $storeManager->method('getWebsite')->willReturnCallback(fn ($id) => $websites[(int) $id]);
-        $storeManager->method('getDefaultStoreView')->willReturn($stores[1]);
-        $storeManager->method('getStores')->willReturn($stores);
-        $storeManager->method('getWebsites')->willReturn($websites);
-
-        return $storeManager;
-    }
-
-    /**
-     * Get a MONEI fake: PUT answers $putStatus (a registered shop on 200, a transport failure on 0), the
-     * availability route $availabilityStatus
-     *
-     * @param int $putStatus
-     * @param int $availabilityStatus
-     * @return callable(array): array{0: int, 1: string}
-     */
-    private function monei(int $putStatus, int $availabilityStatus = 200): callable
-    {
-        return function (array $request) use ($putStatus, $availabilityStatus): array {
-            if ($request['method'] === 'GET') {
-                return [$availabilityStatus, '{"available":true}'];
-            }
-            if ($putStatus === 0) {
-                throw new \Exception('Operation timed out');
-            }
-            if ($putStatus !== 200) {
-                return [$putStatus, '{"status":"Error","statusCode":' . $putStatus . '}'];
-            }
-            $enabled = json_decode($request['body'], true)['enabled'];
-
-            return [200, json_encode([
-                'agentShopId' => 'as_1',
-                'profileUrl' => 'https://shops.monei.com/as_1',
-                'enabled' => $enabled,
-            ])];
-        };
-    }
-
-    /**
-     * Write the committed key and secret of a mode at an exact scope, as Connect does
-     *
-     * @param string $scope
-     * @param int $scopeId
-     * @param string $mode
-     * @param string $key
-     * @param string $secret
-     * @return void
-     */
-    private function connect(string $scope, int $scopeId, string $mode, string $key, string $secret): void
-    {
-        $live = $mode === 'live';
-        $this->db->rows[$scope . '/' . $scopeId . '/' . ($live ? self::LIVE_KEY : self::TEST_KEY)] = $key;
-        $this->db->rows[$scope . '/' . $scopeId . '/' . ($live ? self::LIVE_SECRET : self::TEST_SECRET)] = $secret;
-    }
-
-    /**
-     * Store an enabled registration of an earlier register
-     *
-     * @param string $scope
-     * @param int $scopeId
-     * @param string $mode
-     * @param string $prefix
-     * @return void
-     */
-    private function register(string $scope, int $scopeId, string $mode, string $prefix): void
-    {
-        $this->flags->set('monei_agent_registration_' . $scope . '_' . $scopeId . '_' . $mode, [
-            'scope' => $scope,
-            'scopeId' => $scopeId,
-            'mode' => $mode,
-            'agentShopId' => 'as_old',
-            'profileUrl' => 'https://shops.monei.com/as_old',
-            'enabled' => true,
-            'installPrefix' => $prefix,
-            'host' => 'shop.example',
-            'storeId' => 1,
-            'signingSecret' => 'mksec_old',
-        ]);
-    }
-
-    /**
-     * @return array[] The PUT requests sent
-     */
-    private function puts(): array
-    {
-        return array_values(array_filter($this->requests, fn (array $request): bool => $request['method'] === 'PUT'));
-    }
-
-    /**
-     * @return string[] The Authorization header of each PUT
-     */
-    private function authorizations(): array
-    {
-        return array_map(fn (array $put): string => $put['headers']['Authorization'], $this->puts());
     }
 }

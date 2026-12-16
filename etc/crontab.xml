@@ -11,5 +11,8 @@
     <job name="monei_process_pending_orders" instance="Monei\MoneiPayment\Cron\ProcessPendingOrders" method="execute">
       <schedule>0 * * * *</schedule>
     </job>
+    <job name="monei_retry_agent_registration" instance="Monei\MoneiPayment\Cron\RetryAgentRegistration" method="execute">
+      <schedule>*/5 * * * *</schedule>
+    </job>
   </group>
 </config>

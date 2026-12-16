@@ -376,7 +376,7 @@ class MoneiApiClient
      *
      * @return string User agent string with module, Magento, and PHP versions
      */
-    private function getUserAgent(): string
+    public function getUserAgent(): string
     {
         $magentoVersion = $this->productMetadata->getVersion();
         $phpVersion = phpversion();
