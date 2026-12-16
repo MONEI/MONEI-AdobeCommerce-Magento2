@@ -22,8 +22,9 @@ use Throwable;
 /**
  * The "Sell through AI agents" row, for the scope being edited.
  *
- * It shows only while MONEI has agent checkout on, and only at a Connect scope, or while agent sales are on at a
- * scope that must reconnect. Each render (the admin config page load) also retries and aligns the registrations, at
+ * It shows only while MONEI has agent checkout on, and only at a Connect scope, at a scope with an enabled
+ * registration in any mode (so the merchant can turn off an AgentShop of a mode that is no longer current), or
+ * while agent sales are on at a scope that must reconnect. Each render (the admin config page load) also retries and aligns the registrations, at
  * most once a minute.
  *
  * The registration state holds the signing secret: only named fields of it reach the page.
@@ -87,12 +88,14 @@ class AgentToggle extends Field
         [$scope, $scopeId] = $scopeOfRequest;
         $mode = $this->registration->mode($scope, $scopeId);
         $reconnect = false;
-        if ((string) $element->getValue() === '1') {
-            foreach (['live', 'test'] as $anyMode) {
-                $reconnect = $reconnect || !empty($this->registration->state($scope, $scopeId, $anyMode)['reconnect']);
-            }
+        $registered = false;
+        foreach (['live', 'test'] as $anyMode) {
+            $state = $this->registration->state($scope, $scopeId, $anyMode);
+            $reconnect = $reconnect || !empty($state['reconnect']);
+            $registered = $registered || !empty($state['enabled']);
         }
-        if (!$reconnect && !$this->registration->isConnectScope($scope, $scopeId, $mode)) {
+        $reconnect = $reconnect && (string) $element->getValue() === '1';
+        if (!$reconnect && !$registered && !$this->registration->isConnectScope($scope, $scopeId, $mode)) {
             return '';
         }
         $this->notesHtml = $this->notesHtml($this->registration->state($scope, $scopeId, $mode), $reconnect);

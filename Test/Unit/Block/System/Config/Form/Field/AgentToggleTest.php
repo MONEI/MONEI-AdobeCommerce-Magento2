@@ -111,6 +111,21 @@ class AgentToggleTest extends TestCase
     }
 
     /**
+     * Bug: a scope with its Test AgentShop on switches to Live with a manual `pk_` Live key; the field hides, so
+     * the merchant cannot turn agent sales off and MONEI keeps advertising the Test AgentShop.
+     */
+    public function testTheFieldStaysWhileAModeThatIsNoLongerCurrentIsRegistered(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_a', 'mksec_a');
+        $this->connect('default', 0, 'live', 'pk_live_manual', '');
+        $this->register('default', 0, 'test', '');
+        $this->db->rows['default/0/payment/monei/mode'] = '2';
+        $this->db->rows['default/0/' . self::TOGGLE] = '1';
+
+        $this->assertStringContainsString('<select></select>', $this->render('1'));
+    }
+
+    /**
      * Contract test 18. Bug: a register that failed is not sent again on admin page load, or every page load in
      * the same minute sends it again.
      */
