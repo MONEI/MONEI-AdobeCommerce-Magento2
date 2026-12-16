@@ -65,6 +65,11 @@ trait RegistrationFakes
     protected $server;
 
     /**
+     * @var string The base currency of every store view
+     */
+    protected string $baseCurrency = 'EUR';
+
+    /**
      * The secure link base URL of each store view
      *
      * @var array<int, string>
@@ -184,6 +189,7 @@ trait RegistrationFakes
             $store->method('getId')->willReturn($storeId);
             $store->method('getWebsiteId')->willReturn($websiteId);
             $store->method('getCode')->willReturn($storeId === 1 ? 'default' : 'store' . $storeId);
+            $store->method('getBaseCurrencyCode')->willReturnCallback(fn () => $this->baseCurrency);
             $store->method('getConfig')->willReturnCallback(fn ($path) => [
                 'web/secure/base_link_url' => $this->linkUrls[$storeId],
                 'web/unsecure/base_link_url' => 'http://wrong.example/',

@@ -14,17 +14,30 @@ namespace Monei\MoneiPayment\Service\Agent;
 use RuntimeException;
 
 /**
- * The quote and order work of the agent routes. Quote pricing and order placing are not built yet: a call that
- * reaches them gets a temporary failure.
+ * The quote and order work of the agent routes. Order placing is not built yet: an order that reaches it gets a
+ * temporary failure.
  */
 class AgentHandler implements AgentHandlerInterface
 {
+    /**
+     * @var AgentCatalog
+     */
+    private AgentCatalog $catalog;
+
+    /**
+     * @param AgentCatalog $catalog
+     */
+    public function __construct(AgentCatalog $catalog)
+    {
+        $this->catalog = $catalog;
+    }
+
     /**
      * @inheritDoc
      */
     public function quote(array $request, int $storeId): array
     {
-        throw new RuntimeException('Agent quotes are not available.');
+        return $this->catalog->calculate($request, $storeId)['quote'];
     }
 
     /**
