@@ -41,6 +41,8 @@ use Throwable;
 class AgentRegistration
 {
     public const TOGGLE_PATH = 'payment/monei/agent_enabled';
+    /** The tag of the cached feed files: a toggle off drops them */
+    public const FEED_CACHE_TAG = 'MONEI_AGENT_FEED';
 
     private const FLAG_PREFIX = 'monei_agent_registration_';
     private const AVAILABILITY_CACHE = 'monei_agent_availability';
@@ -184,6 +186,9 @@ class AgentRegistration
     {
         $enabled = $this->isToggleOn($scope, $scopeId);
         $current = $this->mode($scope, $scopeId);
+        if (!$enabled) {
+            $this->cache->clean([self::FEED_CACHE_TAG]);
+        }
         if ($enabled && !$this->isAvailable()) {
             // The mark of markPending() would let a retry register anyway.
             $this->clearPending($scope, $scopeId, $current, $this->state($scope, $scopeId, $current));

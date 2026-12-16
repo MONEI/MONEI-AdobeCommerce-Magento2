@@ -55,6 +55,13 @@ trait RegistrationFakes
     protected array $cache = [];
 
     /**
+     * The tags of each cache entry
+     *
+     * @var array<string, string[]>
+     */
+    protected array $cacheTags = [];
+
+    /**
      * @var array[]
      */
     protected array $requests = [];
@@ -124,17 +131,6 @@ trait RegistrationFakes
             });
         });
 
-        $cache = $this->createMock(CacheInterface::class);
-        $cache->method('load')->willReturnCallback(fn ($id) => $this->cache[$id][0] ?? false);
-        $cache->method('save')->willReturnCallback(function ($data, $id, $tags = [], $lifetime = null) {
-            $this->cache[$id] = [$data, $lifetime];
-            return true;
-        });
-        $cache->method('remove')->willReturnCallback(function ($id) {
-            unset($this->cache[$id]);
-            return true;
-        });
-
         $lock = $this->createMock(LockManagerInterface::class);
         $lock->method('lock')->willReturnCallback(fn () => $this->lockFree);
         $lock->method('unlock')->willReturn(true);
@@ -165,7 +161,7 @@ trait RegistrationFakes
 
         return new AgentRegistration(
             $curlFactory,
-            $cache,
+            $this->cacheFake(),
             $lock,
             $this->flags,
             $resource,
@@ -174,6 +170,36 @@ trait RegistrationFakes
             $apiClient,
             $this->createMock(Logger::class)
         );
+    }
+
+    /**
+     * Get the Magento cache over $this->cache
+     *
+     * @return CacheInterface
+     */
+    protected function cacheFake(): CacheInterface
+    {
+        $cache = $this->createMock(CacheInterface::class);
+        $cache->method('load')->willReturnCallback(fn ($id) => $this->cache[$id][0] ?? false);
+        $cache->method('save')->willReturnCallback(function ($data, $id, $tags = [], $lifetime = null) {
+            $this->cache[$id] = [$data, $lifetime];
+            $this->cacheTags[$id] = $tags;
+            return true;
+        });
+        $cache->method('remove')->willReturnCallback(function ($id) {
+            unset($this->cache[$id]);
+            return true;
+        });
+        $cache->method('clean')->willReturnCallback(function ($tags = []) {
+            foreach ($this->cacheTags as $id => $entryTags) {
+                if (array_intersect($tags, $entryTags) !== []) {
+                    unset($this->cache[$id], $this->cacheTags[$id]);
+                }
+            }
+            return true;
+        });
+
+        return $cache;
     }
 
     /**
@@ -190,6 +216,7 @@ trait RegistrationFakes
             $store->method('getWebsiteId')->willReturn($websiteId);
             $store->method('getCode')->willReturn($storeId === 1 ? 'default' : 'store' . $storeId);
             $store->method('getBaseCurrencyCode')->willReturnCallback(fn () => $this->baseCurrency);
+            $store->method('getFrontendName')->willReturn('Shop Example');
             $store->method('getConfig')->willReturnCallback(fn ($path) => [
                 'web/secure/base_link_url' => $this->linkUrls[$storeId],
                 'web/unsecure/base_link_url' => 'http://wrong.example/',

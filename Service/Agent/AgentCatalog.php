@@ -36,7 +36,7 @@ use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
 class AgentCatalog
 {
     /** v1.2 refuses these by name: the unit of their MONEI amounts is not settled */
-    private const REFUSED_CURRENCIES = ['JPY', 'JOD'];
+    public const REFUSED_CURRENCIES = ['JPY', 'JOD'];
 
     /** The name of a quote address with none: the order takes the buyer's name */
     private const QUOTE_NAME = 'Agent Buyer';

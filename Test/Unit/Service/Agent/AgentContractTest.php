@@ -6,7 +6,18 @@ namespace Monei\MoneiPayment\Test\Unit\Service\Agent;
 
 use Magento\Catalog\Api\ProductRepositoryInterface;
 use Magento\Catalog\Model\Product;
+use Magento\Catalog\Model\Product\Media\Config as MediaConfig;
+use Magento\Catalog\Model\ResourceModel\Product\Collection;
+use Magento\Catalog\Model\ResourceModel\Product\CollectionFactory;
+use Magento\Cms\Api\Data\PageInterface;
+use Magento\Cms\Api\GetPageByIdentifierInterface;
 use Magento\ConfigurableProduct\Model\Product\Type\Configurable;
+use Magento\Customer\Api\Data\GroupInterface;
+use Magento\Customer\Api\GroupManagementInterface;
+use Magento\Directory\Model\AllowedCountries;
+use Magento\Framework\App\ActionFactory;
+use Magento\Framework\App\ActionInterface;
+use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\App\Response\HttpInterface;
 use Magento\Framework\Controller\Result\Json;
@@ -17,17 +28,33 @@ use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Quote\Model\QuoteFactory;
 use Magento\Framework\Serialize\Serializer\Json as JsonSerializer;
 use Magento\Framework\Stdlib\DateTime\DateTime;
+use Magento\Framework\TestFramework\Unit\Helper\ObjectManager as ObjectManagerHelper;
 use Magento\Framework\Translate\InlineInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
+use Magento\Tax\Api\Data\QuoteDetailsInterface;
+use Magento\Tax\Api\Data\QuoteDetailsInterfaceFactory;
+use Magento\Tax\Api\Data\QuoteDetailsItemInterfaceFactory;
+use Magento\Tax\Api\Data\TaxClassKeyInterfaceFactory;
+use Magento\Tax\Api\Data\TaxDetailsInterface;
+use Magento\Tax\Api\Data\TaxDetailsItemInterface;
+use Magento\Tax\Api\TaxCalculationInterface;
 use Magento\Tax\Helper\Data as TaxHelper;
+use Magento\Tax\Model\Config as TaxConfig;
+use Magento\Tax\Model\Sales\Quote\ItemDetails;
+use Magento\Tax\Model\Sales\Quote\QuoteDetails;
+use Magento\Tax\Model\TaxClass\Key as TaxClassKey;
 use Monei\MoneiPayment\Api\PaymentProcessorInterface;
+use Monei\MoneiPayment\App\AgentFeedAction;
 use Monei\MoneiPayment\Controller\Agent\Order;
+use Monei\MoneiPayment\Controller\Router\AgentFeed as FeedRouter;
 use Monei\MoneiPayment\Cron\CleanUpAgentOrders;
 use Monei\MoneiPayment\Service\Agent\AgentCatalog;
+use Monei\MoneiPayment\Service\Agent\AgentFeed;
 use Monei\MoneiPayment\Service\Agent\AgentHandlerInterface;
 use Monei\MoneiPayment\Service\Agent\AgentRoutes;
 use Monei\MoneiPayment\Service\Agent\AgentSignature;
+use Monei\MoneiPayment\Service\Agent\GuestPrice;
 use Monei\MoneiPayment\Service\Agent\NegativeAmount;
 use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
 use Monei\ApiException;
@@ -104,6 +131,25 @@ class AgentContractTest extends TestCase
      * @var array<int, array>
      */
     private array $products = [];
+
+    /**
+     * @var bool Whether the store view shows catalog prices with tax
+     */
+    private bool $displaysTax = false;
+
+    /**
+     * The tax calculations that GuestPrice asked for
+     *
+     * @var QuoteDetailsInterface[]
+     */
+    private array $taxRequests = [];
+
+    /**
+     * The CMS pages of store view 1: identifier => active
+     *
+     * @var array<string, bool>
+     */
+    private array $pages = ['privacy-policy-cookie-restriction-mode' => true, 'terms-and-conditions' => true];
 
     protected function setUp(): void
     {
@@ -2143,6 +2189,317 @@ class AgentContractTest extends TestCase
     }
 
     /**
+     * Contract test 20 and "Product feed": the body gunzips to JSON Lines, one OpenAI product object per line, each
+     * ended by `\n`, with the price, seller, market and variant fields. Bug: Business Hub refuses the file (plain
+     * NDJSON, a body compressed again, a `Content-Length` of other bytes), a CDN keeps it (`s-maxage`), a product
+     * on sale shows only its sale price, or a configurable child has no group, a 404 URL or no image.
+     */
+    public function testTheFeedIsGzippedJsonLinesOfTheProductsTheQuoteSells(): void
+    {
+        $this->stockTheFeed();
+
+        $answer = $this->feed()->answer('GET', 1);
+
+        $this->assertSame([
+            'status' => 200,
+            'headers' => [
+                'Content-Type' => 'application/gzip',
+                'Content-Length' => (string) strlen($answer['body']),
+                'Cache-Control' => 'public, max-age=60',
+            ],
+        ], ['status' => $answer['status'], 'headers' => $answer['headers']]);
+        $seller = '"seller_name":"Shop Example","seller_url":"https://shop.example/",'
+            . '"seller_privacy_policy":"https://shop.example/privacy-policy-cookie-restriction-mode",'
+            . '"seller_tos":"https://shop.example/terms-and-conditions","target_countries":["ES","PT"],'
+            . '"store_country":"ES"}';
+        $this->assertSame(
+            '{"item_id":"42","title":"Organic cotton T-shirt","description":"Soft & organic. Made in Spain.",'
+            . '"brand":"Acme","url":"https://shop.example/tee.html",'
+            . '"image_url":"https://shop.example/media/catalog/product/t/e/tee.jpg","availability":"in_stock",'
+            . '"price":"25.00 EUR","sale_price":"20.00 EUR",' . $seller . "\n"
+            . '{"item_id":"61","title":"Hoodie-Blue","description":"Hoodie-Blue","brand":"Shop Example",'
+            . '"url":"https://shop.example/hoodie.html",'
+            . '"image_url":"https://shop.example/media/catalog/product/h/o/hoodie.jpg","availability":"out_of_stock",'
+            . '"price":"40.00 EUR","group_id":"60","listing_has_variations":true,"variant_dict":{"Color":"Blue"},'
+            . $seller . "\n",
+            gzdecode($answer['body'])
+        );
+    }
+
+    /**
+     * Contract "Product feed": HEAD answers the GET status and headers with no body. Bug: a HEAD check of the URL
+     * reads another length or type than the file, or downloads the whole catalog.
+     */
+    public function testAHeadAnswersTheGetHeadersWithNoBody(): void
+    {
+        $this->stockTheFeed();
+        $feed = $this->feed();
+
+        $head = $feed->answer('HEAD', 1);
+
+        $this->assertSame(array_replace($feed->answer('GET', 1), ['body' => '']), $head);
+    }
+
+    /**
+     * Contract price rules: compare in minor units; `sale_price` only when regular > active > 0; skip an active
+     * price of 0. Bug: a product shows a sale with no discount, a sale below one cent, or a free product the
+     * payment cannot charge.
+     *
+     * @dataProvider priceRules
+     */
+    public function testTheFeedPriceFollowsThePriceRules(float $regular, float $active, ?array $expected): void
+    {
+        $this->stockTheFeed();
+        $this->products[42]['price'] = $regular;
+        $this->products[42]['finalPrice'] = $active;
+
+        $rows = self::feedRows($this->feed()->answer('GET', 1));
+
+        $this->assertSame(
+            $expected,
+            isset($rows['42']) ? array_intersect_key($rows['42'], ['price' => 0, 'sale_price' => 0]) : null
+        );
+    }
+
+    public function priceRules(): array
+    {
+        return [
+            'regular equals active' => [20.0, 20.0, ['price' => '20.00 EUR']],
+            'active above regular' => [20.0, 25.0, ['price' => '25.00 EUR']],
+            'less than a cent apart' => [20.004, 20.0, ['price' => '20.00 EUR']],
+            'active 0' => [20.0, 0.0, null],
+        ];
+    }
+
+    /**
+     * Contract price rule 1: the active price is the one the storefront shows and charges. Bug: the public feed
+     * shows the tier or catalog rule price of the logged-in customer whose request rebuilt it, or misses the guest's
+     * one-unit tier price that the cart applies.
+     */
+    public function testTheFeedPriceIsTheGuestPriceOfOneUnit(): void
+    {
+        $this->stockTheFeed();
+        $this->products[42]['finalPrices'] = ['0/1' => 18.0, '1/1' => 15.0];
+
+        $row = self::feedRows($this->feed()->answer('GET', 1))['42'];
+
+        $this->assertSame(['25.00 EUR', '18.00 EUR'], [$row['price'], $row['sale_price']]);
+    }
+
+    /**
+     * Contract price rule 1, with tax shown: both prices are on the display basis, for a guest at the store's
+     * default tax address. Bug: a sale compares a price with tax to one without, or the logged-in requester's tax
+     * class or default address (Magento's fallback for a customer ID) prices the public feed.
+     */
+    public function testTheFeedPricesShowTaxAsAGuestSeesIt(): void
+    {
+        $this->stockTheFeed();
+        $this->displaysTax = true;
+
+        $row = self::feedRows($this->feed()->answer('GET', 1))['42'];
+
+        $this->assertSame(['30.25 EUR', '24.20 EUR'], [$row['price'], $row['sale_price']]);
+        $request = $this->taxRequests[0];
+        $this->assertSame(
+            [null, null, null, '3', '2'],
+            [
+                $request->getCustomerId(),
+                $request->getShippingAddress(),
+                $request->getBillingAddress(),
+                $request->getCustomerTaxClassKey()->getValue(),
+                $request->getItems()[0]->getTaxClassKey()->getValue(),
+            ]
+        );
+    }
+
+    /**
+     * Contract "Product feed": skip a row with no image or URL, and every row the quote would refuse. Bug: the feed
+     * advertises an ID that the quote answers `not_found` or `price_changed`, or a row Business Hub refuses.
+     *
+     * @dataProvider refusedFeedRows
+     */
+    public function testTheFeedSkipsARowTheQuoteOrTheFeedRefuses(callable $change, array $expected): void
+    {
+        $this->stockTheFeed();
+        $change($this);
+
+        $this->assertSame($expected, array_keys(self::feedRows($this->feed()->answer('GET', 1))));
+    }
+
+    public function refusedFeedRows(): array
+    {
+        return [
+            'a disabled product' => [fn (self $test) => $test->products[42]['status'] = 2, [61]],
+            'no image' => [fn (self $test) => $test->products[42]['image'] = 'no_selection', [61]],
+            'no URL' => [fn (self $test) => $test->products[42]['url'] = '', [61]],
+            'a base currency the quote refuses' => [fn (self $test) => $test->baseCurrency = 'JPY', []],
+        ];
+    }
+
+    /**
+     * Contract seller rules. Bug: `seller_tos` names a page the buyer cannot open, or the home URL stands in for it.
+     *
+     * @dataProvider missingTerms
+     */
+    public function testTheFeedSendsTheTermsOnlyForAnActivePage(array $pages): void
+    {
+        $this->stockTheFeed();
+        $this->pages = $pages;
+
+        $row = self::feedRows($this->feed()->answer('GET', 1))['42'];
+
+        $this->assertArrayNotHasKey('seller_tos', $row);
+        $this->assertSame(['seller_url'], array_keys($row, 'https://shop.example/', true));
+    }
+
+    public function missingTerms(): array
+    {
+        return [
+            'inactive' => [['privacy-policy-cookie-restriction-mode' => true, 'terms-and-conditions' => false]],
+            'absent' => [['privacy-policy-cookie-restriction-mode' => true]],
+        ];
+    }
+
+    /**
+     * Contract "Product feed": 404 with `no-store` when the AgentShop is not registered or agent sales are off,
+     * checked before the cache. Bug: a feed built while selling stays public up to 5 min after toggle off, also
+     * after a failed deregister left the registration enabled.
+     *
+     * @dataProvider notSellingFeeds
+     */
+    public function testAFeedWhileNotSellingAnswers404EvenWhenCached(array $state, string $toggle, string $mode): void
+    {
+        $this->stockTheFeed();
+        $this->assertSame(200, $this->feed()->answer('GET', 1)['status']);
+        $code = 'monei_agent_registration_default_0_test';
+        $this->flags->set($code, $state + $this->flags->get($code));
+        $this->db->rows['default/0/payment/monei/agent_enabled'] = $toggle;
+        $this->db->rows['default/0/payment/monei/mode'] = $mode;
+
+        $answer = $this->feed()->answer('GET', 1);
+
+        $this->assertSame([
+            'status' => 404,
+            'headers' => [
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Content-Length' => '21',
+                'Cache-Control' => 'no-store',
+            ],
+            'body' => '{"error":"not_found"}',
+        ], $answer);
+    }
+
+    public function notSellingFeeds(): array
+    {
+        return [
+            'deregistered' => [['enabled' => false], '1', '1'],
+            'enabled registration, toggle off' => [[], '0', '1'],
+            'store view in live mode, live not registered' => [[], '1', '2'],
+        ];
+    }
+
+    /**
+     * Bug: a feed built before toggle off is served again when the merchant turns agent sales on, with products
+     * changed in between.
+     */
+    public function testToggleOffDropsTheCachedFeed(): void
+    {
+        $this->stockTheFeed();
+        $this->feed()->answer('GET', 1);
+        $this->db->rows['default/0/payment/monei/agent_enabled'] = '0';
+
+        $this->registration()->saveToggle('default', 0);
+
+        $this->assertSame([], array_values(preg_grep('/^monei_agent_feed/', array_keys($this->cache))));
+    }
+
+    /**
+     * Contract "Product feed": any method but GET and HEAD gets 405 with `Allow: GET, HEAD` and `no-store`.
+     * Bug: a POST gets the feed, or a cacheable refusal.
+     */
+    public function testAPostToTheFeedAnswers405(): void
+    {
+        $this->assertSame([
+            'status' => 405,
+            'headers' => [
+                'Allow' => 'GET, HEAD',
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Content-Length' => '18',
+                'Cache-Control' => 'no-store',
+            ],
+            'body' => '{"error":"method"}',
+        ], $this->feed()->answer('POST', 1));
+    }
+
+    /**
+     * Contract "Product feed": cache 60 s; while another request rebuilds, serve a stale copy of up to 5 min, else
+     * 503 with `Retry-After` and `no-store`. Bug: each request builds the whole catalog, a rebuild makes every
+     * other request wait or fail, or a 503 is cached.
+     */
+    public function testTheFeedIsKeptAMinuteAndAStaleCopyServesDuringARebuild(): void
+    {
+        $this->stockTheFeed();
+        $first = $this->feed()->answer('GET', 1);
+        $this->products[42]['name'] = 'Recycled T-shirt';
+
+        $this->assertSame($first, $this->feed()->answer('GET', 1), 'within the minute');
+        $this->assertSame(
+            [60, 300],
+            [$this->cache['monei_agent_feed_1_test'][1], $this->cache['monei_agent_feed_1_test_stale'][1]]
+        );
+
+        unset($this->cache['monei_agent_feed_1_test']);
+        $this->locks->busy['monei_agent_feed_1_test'] = true;
+        $this->assertSame($first, $this->feed()->answer('GET', 1), 'stale during a rebuild');
+
+        unset($this->cache['monei_agent_feed_1_test_stale']);
+        $this->assertSame([
+            'status' => 503,
+            'headers' => [
+                'Retry-After' => '1',
+                'Content-Type' => 'application/json; charset=UTF-8',
+                'Content-Length' => '23',
+                'Cache-Control' => 'no-store',
+            ],
+            'body' => '{"error":"unavailable"}',
+        ], $this->feed()->answer('GET', 1), 'no stale copy');
+
+        $this->locks->busy = [];
+        $this->assertSame(
+            'Recycled T-shirt',
+            self::feedRows($this->feed()->answer('GET', 1))['42']['title'],
+            'rebuilt after the minute'
+        );
+    }
+
+    /**
+     * Contract "Product feed", Magento row: the URL is the store view base URL and the file name. The path info is
+     * the path after that base URL. Bug: the feed misses the URL the admin shows, or a deeper URL that ends with the
+     * file name gets the feed.
+     *
+     * @dataProvider feedPaths
+     */
+    public function testTheFeedRouterMatchesOnlyTheFeedPath(string $pathInfo, bool $isMatch): void
+    {
+        $action = $this->createMock(ActionInterface::class);
+        $actionFactory = $this->createMock(ActionFactory::class);
+        $actionFactory->method('create')->with(AgentFeedAction::class)->willReturn($action);
+        $request = $this->createMock(HttpRequest::class);
+        $request->method('getPathInfo')->willReturn($pathInfo);
+
+        $this->assertSame($isMatch ? $action : null, (new FeedRouter($actionFactory))->match($request));
+    }
+
+    public function feedPaths(): array
+    {
+        return [
+            'the feed path' => ['/monei-agent-feed.jsonl.gz', true],
+            'with a trailing slash' => ['/monei-agent-feed.jsonl.gz/', true],
+            'a deeper path' => ['/shop/monei-agent-feed.jsonl.gz', false],
+        ];
+    }
+
+    /**
      * @param int $attempt
      * @return array The metadata of an agent payment of ucs_contract_test
      */
@@ -2230,29 +2587,232 @@ class AgentContractTest extends TestCase
             if (!empty($state['missing'])) {
                 throw new NoSuchEntityException(__('No such product.'));
             }
-            $product = $this->createMock(Product::class);
+            $product = $this->getMockBuilder(Product::class)
+                ->disableOriginalConstructor()
+                ->onlyMethods([
+                    'getId', 'getTypeId', 'getStatus', 'getVisibility', 'getWebsiteIds', 'getOptions', 'getName',
+                    'getImage', 'getProductUrl', 'getPrice', 'getFinalPrice', 'isSalable', 'getData',
+                    'getAttributeText',
+                ])
+                ->addMethods(['getDescription', 'getShortDescription', 'getTaxClassId', 'setCustomerGroupId'])
+                ->getMock();
+            $group = null;
+            $product->method('setCustomerGroupId')->willReturnCallback(function ($id) use (&$group, $product) {
+                $group = $id;
+                return $product;
+            });
+            $product->method('getTaxClassId')->willReturn('2');
             $product->method('getId')->willReturn($id);
             $product->method('getTypeId')->willReturn($state['type'] ?? 'simple');
             $product->method('getStatus')->willReturn($state['status'] ?? 1);
             $product->method('getVisibility')->willReturn($state['visibility'] ?? 4);
             $product->method('getWebsiteIds')->willReturn($state['websites'] ?? [1]);
             $product->method('getOptions')->willReturn($state['options'] ?? []);
+            $product->method('getName')->willReturn($state['name'] ?? 'Tee');
+            $product->method('getDescription')->willReturn($state['description'] ?? null);
+            $product->method('getShortDescription')->willReturn(null);
+            $product->method('getImage')->willReturn($state['image'] ?? '/t/e/tee.jpg');
+            $product->method('getProductUrl')->willReturn($state['url'] ?? 'https://shop.example/tee.html');
+            $product->method('getPrice')->willReturn($state['price'] ?? 10.0);
+            // `finalPrices` by "<customer group>/<quantity>": a tier or catalog rule price
+            $product->method('getFinalPrice')->willReturnCallback(
+                function ($qty = null) use (&$group, $state) {
+                    return $state['finalPrices'][$group . '/' . $qty] ?? $state['finalPrice'] ?? $state['price'] ?? 10.0;
+                }
+            );
+            $product->method('isSalable')->willReturn($state['salable'] ?? true);
+            $product->method('getData')->willReturnCallback(fn ($key = '') => $state['data'][$key] ?? null);
+            $product->method('getAttributeText')->willReturnCallback(fn ($code) => $state['text'][$code] ?? false);
 
             return $product;
         });
-        $configurable = $this->createMock(Configurable::class);
-        $configurable->method('getParentIdsByChild')->willReturn([]);
         $taxHelper = $this->createMock(TaxHelper::class);
         $taxHelper->method('getShippingPrice')->willReturnArgument(0);
 
         return new AgentCatalog(
             $quoteFactory,
             $repository,
-            $configurable,
+            $this->configurable(),
             $this->storeManager(),
             $taxHelper,
             new SetExpressAddressesOnQuote()
         );
+    }
+
+    /**
+     * Get the configurable type over $this->products: a child's `parents`, a parent's `attributes`
+     *
+     * @return Configurable
+     */
+    private function configurable(): Configurable
+    {
+        $configurable = $this->createMock(Configurable::class);
+        $configurable->method('getParentIdsByChild')->willReturnCallback(
+            fn ($id) => $this->products[(int) $id]['parents'] ?? []
+        );
+        $configurable->method('getConfigurableAttributesAsArray')->willReturnCallback(
+            fn ($parent) => $this->products[(int) $parent->getId()]['attributes'] ?? []
+        );
+
+        return $configurable;
+    }
+
+    /**
+     * Get the real AgentFeed over the real AgentRegistration and AgentCatalog, with the product collection, the
+     * tax price, the media URL, the countries, the store config and the CMS pages faked
+     *
+     * @return AgentFeed
+     */
+    private function feed(): AgentFeed
+    {
+        $collection = $this->createMock(Collection::class);
+        $collection->method('setStoreId')->willReturnSelf();
+        $collection->method('addWebsiteFilter')->willReturnSelf();
+        $collection->method('addAttributeToFilter')->willReturnSelf();
+        $collection->method('getAllIds')->willReturnCallback(fn () => array_keys(array_filter(
+            $this->products,
+            fn (array $state): bool => in_array($state['type'] ?? 'simple', ['simple', 'virtual'], true)
+        )));
+        $collectionFactory = $this->createMock(CollectionFactory::class);
+        $collectionFactory->method('create')->willReturn($collection);
+        $mediaConfig = $this->createMock(MediaConfig::class);
+        $mediaConfig->method('getMediaUrl')->willReturnCallback(
+            fn ($file) => 'https://shop.example/media/catalog/product/' . ltrim($file, '/')
+        );
+        $allowedCountries = $this->createMock(AllowedCountries::class);
+        $allowedCountries->method('getAllowedCountries')->willReturn(['ES' => 'ES', 'PT' => 'PT']);
+        $scopeConfig = $this->createMock(ScopeConfigInterface::class);
+        $scopeConfig->method('getValue')->willReturnCallback(fn ($path) => [
+            'general/store_information/country_id' => 'ES',
+            'general/country/default' => 'US',
+        ][$path] ?? null);
+        $pages = $this->createMock(GetPageByIdentifierInterface::class);
+        $pages->method('execute')->willReturnCallback(function ($identifier) {
+            if (!isset($this->pages[$identifier])) {
+                throw new NoSuchEntityException(__('No such page.'));
+            }
+            $page = $this->createMock(PageInterface::class);
+            $page->method('isActive')->willReturn($this->pages[$identifier]);
+            $page->method('getIdentifier')->willReturn($identifier);
+
+            return $page;
+        });
+
+        return new AgentFeed(
+            $this->registration(),
+            $this->catalog(),
+            $this->cacheFake(),
+            $this->locks,
+            $collectionFactory,
+            $this->configurable(),
+            $this->storeManager(),
+            $this->guestPrice(),
+            $mediaConfig,
+            $allowedCountries,
+            $scopeConfig,
+            $pages
+        );
+    }
+
+    /**
+     * Get the real GuestPrice over Magento's tax calculation, faked at 21% on every price, and the tax config of
+     * $this->displaysTax: catalog prices without tax, shown with tax
+     *
+     * @return GuestPrice
+     */
+    private function guestPrice(): GuestPrice
+    {
+        $objects = new ObjectManagerHelper($this);
+        $factory = function (string $factoryClass, string $class) use ($objects) {
+            $factory = $this->createMock($factoryClass);
+            $factory->method('create')->willReturnCallback(fn () => $objects->getObject($class));
+
+            return $factory;
+        };
+        $taxCalculation = $this->createMock(TaxCalculationInterface::class);
+        $taxCalculation->method('calculateTax')->willReturnCallback(function (QuoteDetailsInterface $details) {
+            $this->taxRequests[] = $details;
+            $unit = (float) $details->getItems()[0]->getUnitPrice();
+            $taxed = $this->createMock(TaxDetailsItemInterface::class);
+            $taxed->method('getPrice')->willReturn($unit);
+            $taxed->method('getPriceInclTax')->willReturn(round($unit * 1.21, 2));
+            $result = $this->createMock(TaxDetailsInterface::class);
+            $result->method('getItems')->willReturn(['feed' => $taxed]);
+
+            return $result;
+        });
+        $taxConfig = $this->createMock(TaxConfig::class);
+        $taxConfig->method('needPriceConversion')->willReturnCallback(fn () => $this->displaysTax);
+        $taxConfig->method('priceIncludesTax')->willReturn(false);
+        $taxConfig->method('getPriceDisplayType')->willReturn(TaxConfig::DISPLAY_TYPE_INCLUDING_TAX);
+        $guests = $this->createMock(GroupInterface::class);
+        $guests->method('getTaxClassId')->willReturn(3);
+        $groups = $this->createMock(GroupManagementInterface::class);
+        $groups->method('getNotLoggedInGroup')->willReturn($guests);
+
+        return new GuestPrice(
+            $taxCalculation,
+            $factory(QuoteDetailsInterfaceFactory::class, QuoteDetails::class),
+            $factory(QuoteDetailsItemInterfaceFactory::class, ItemDetails::class),
+            $factory(TaxClassKeyInterfaceFactory::class, TaxClassKey::class),
+            $taxConfig,
+            $groups
+        );
+    }
+
+    /**
+     * A T-shirt on sale (42), and the blue child (61) of a hoodie (60) with no image of its own and no stock
+     *
+     * @return void
+     */
+    private function stockTheFeed(): void
+    {
+        $this->products[42] = [
+            'name' => 'Organic cotton T-shirt',
+            'description' => "<p>Soft &amp; organic.</p>\n<p>Made in Spain.</p>",
+            'price' => 25.0,
+            'finalPrice' => 20.0,
+            'data' => ['manufacturer' => '12'],
+            'text' => ['manufacturer' => 'Acme'],
+        ];
+        $this->products[60] = [
+            'type' => 'configurable',
+            'name' => 'Hoodie',
+            'image' => '/h/o/hoodie.jpg',
+            'url' => 'https://shop.example/hoodie.html',
+            'attributes' => [93 => [
+                'label' => 'Color',
+                'store_label' => 'Colour',
+                'attribute_code' => 'color',
+                'values' => [['value_index' => '5', 'label' => 'Red'], ['value_index' => '6', 'label' => 'Blue']],
+            ]],
+        ];
+        $this->products[61] = [
+            'name' => 'Hoodie-Blue',
+            'visibility' => 1,
+            'parents' => [60],
+            'image' => 'no_selection',
+            'url' => 'https://shop.example/catalog/product/view/id/61/',
+            'price' => 40.0,
+            'salable' => false,
+            'data' => ['color' => '6'],
+        ];
+    }
+
+    /**
+     * @param array $answer A feed answer
+     * @return array[] The rows of its body, by item_id
+     */
+    private static function feedRows(array $answer): array
+    {
+        $rows = [];
+        $lines = rtrim((string) gzdecode($answer['body']), "\n");
+        foreach ($lines === '' ? [] : explode("\n", $lines) as $line) {
+            $row = json_decode($line, true);
+            $rows[$row['item_id']] = $row;
+        }
+
+        return $rows;
     }
 
     /**

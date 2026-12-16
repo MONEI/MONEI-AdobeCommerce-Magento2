@@ -15,6 +15,7 @@ use Magento\Backend\Block\Template\Context;
 use Magento\Config\Block\System\Config\Form\Field;
 use Magento\Framework\Data\Form\Element\AbstractElement;
 use Magento\Framework\View\Helper\SecureHtmlRenderer;
+use Monei\MoneiPayment\Service\Agent\AgentFeed;
 use Monei\MoneiPayment\Service\Agent\AgentRegistration;
 use Monei\MoneiPayment\Service\Connect\CallbackUrl;
 use Throwable;
@@ -33,7 +34,6 @@ class AgentToggle extends Field
 {
     private const RECONCILE_CACHE = 'monei_agent_reconcile';
     private const RECONCILE_LIFETIME = 60;
-    private const FEED_FILE = 'monei-agent-feed.jsonl.gz';
 
     /**
      * @var CallbackUrl
@@ -167,7 +167,7 @@ class AgentToggle extends Field
                 . '</div>';
         }
         if (!empty($state['enabled']) && !empty($state['profileUrl'])) {
-            $feedUrl = 'https://' . $state['host'] . $state['installPrefix'] . '/' . self::FEED_FILE;
+            $feedUrl = 'https://' . $state['host'] . $state['installPrefix'] . '/' . AgentFeed::FILE;
             $html .= '<p class="note"><a href="' . $this->_escaper->escapeUrl((string) $state['profileUrl'])
                 . '" target="_blank" rel="noopener noreferrer">'
                 . $this->_escaper->escapeHtml((string) __('Agent shop profile')) . '</a></p>'
