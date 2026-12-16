@@ -33,9 +33,11 @@ use Monei\MoneiPayment\Model\Data\PaymentProcessingResult;
 use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
 use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
+use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use Exception;
+use Throwable;
 
 /**
  * Processes payments and updates order status
@@ -108,6 +110,11 @@ class PaymentProcessor implements PaymentProcessorInterface
     private PaymentAmountMatcher $paymentAmountMatcher;
 
     /**
+     * @var RestoredOrderStock
+     */
+    private RestoredOrderStock $restoredOrderStock;
+
+    /**
      * @param OrderRepositoryInterface $orderRepository
      * @param InvoiceService $invoiceService
      * @param LockManagerInterface $lockManager
@@ -121,6 +128,7 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param CreateVaultPayment $createVaultPayment
      * @param PaymentDTOFactory $paymentDtoFactory
      * @param PaymentAmountMatcher $paymentAmountMatcher
+     * @param RestoredOrderStock $restoredOrderStock
      */
     public function __construct(
         OrderRepositoryInterface $orderRepository,
@@ -135,7 +143,8 @@ class PaymentProcessor implements PaymentProcessorInterface
         OrderFactory $orderFactory,
         CreateVaultPayment $createVaultPayment,
         PaymentDTOFactory $paymentDtoFactory,
-        PaymentAmountMatcher $paymentAmountMatcher
+        PaymentAmountMatcher $paymentAmountMatcher,
+        RestoredOrderStock $restoredOrderStock
     ) {
         $this->orderRepository = $orderRepository;
         $this->invoiceService = $invoiceService;
@@ -150,6 +159,7 @@ class PaymentProcessor implements PaymentProcessorInterface
         $this->createVaultPayment = $createVaultPayment;
         $this->paymentDtoFactory = $paymentDtoFactory;
         $this->paymentAmountMatcher = $paymentAmountMatcher;
+        $this->restoredOrderStock = $restoredOrderStock;
     }
 
     /**
@@ -461,6 +471,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             }
 
             // Check if order was cancelled but payment succeeded - restore it
+            $stockToTake = [];
             if ($order->getState() === Order::STATE_CANCELED) {
                 $this->logger->warning(sprintf(
                     '[Payment] Race condition: Order %s cancelled but payment %s succeeded. Restoring order.',
@@ -468,7 +479,7 @@ class PaymentProcessor implements PaymentProcessorInterface
                     $paymentId
                 ));
 
-                $this->restoreCancelledOrder($order);
+                $stockToTake = $this->restoreCancelledOrder($order);
             }
 
             // Update payment information first
@@ -509,6 +520,8 @@ class PaymentProcessor implements PaymentProcessorInterface
             // After saving the order, check for newly added history entries related to capture
             $this->orderRepository->save($order);
             $this->markExistingCaptureHistoryAsNotified($order);
+            // Only after the save: a retry after a failed invoice restores the order again and would take it twice
+            $this->takeRestoredStock($order, $stockToTake);
 
             $this->logger->info(sprintf(
                 '[Payment] Payment successful for order %s, payment %s',
@@ -534,17 +547,19 @@ class PaymentProcessor implements PaymentProcessorInterface
      * Follows Stripe's approach for handling race conditions
      *
      * @param OrderInterface $order
-     * @return void
+     * @return array The stock the cancel released, for RestoredOrderStock::take()
      */
-    private function restoreCancelledOrder(OrderInterface $order): void
+    private function restoreCancelledOrder(OrderInterface $order): array
     {
         // Reset order state to allow processing
         $order->setState(Order::STATE_NEW);
         $order->setStatus('pending');
 
         // Reset cancelled quantities on all items (critical for invoicing)
+        $hasCancelledItems = false;
         foreach ($order->getAllItems() as $item) {
             if ($item->getQtyCanceled() > 0) {
+                $hasCancelledItems = true;
                 $item->setQtyCanceled(0);
             }
             $item->setQtyToInvoice($item->getQtyOrdered() - $item->getQtyInvoiced());
@@ -558,6 +573,70 @@ class PaymentProcessor implements PaymentProcessorInterface
         $this->logger->info(sprintf(
             '[Payment] Order %s restored from CANCELED to NEW',
             $order->getIncrementId()
+        ));
+
+        // Earlier module versions cancelled with the state only: Magento's cancel, and its stock release, never ran
+        if (!$hasCancelledItems) {
+            return [];
+        }
+        try {
+            /** @var Order $order */
+            return $this->restoredOrderStock->collect($order);
+        } catch (Throwable $e) {
+            $this->noteStockNotTaken($order, $e);
+
+            return [];
+        }
+    }
+
+    /**
+     * Take back the stock of a restored order, and name the SKUs it oversells in an order comment
+     *
+     * @param OrderInterface $order
+     * @param array $stockToTake The result of restoreCancelledOrder()
+     * @return void
+     */
+    private function takeRestoredStock(OrderInterface $order, array $stockToTake): void
+    {
+        if ($stockToTake === []) {
+            return;
+        }
+        try {
+            /** @var Order $order */
+            $oversold = $this->restoredOrderStock->take($order, $stockToTake);
+        } catch (Throwable $e) {
+            $this->noteStockNotTaken($order, $e);
+            $this->orderRepository->save($order);
+
+            return;
+        }
+        if ($oversold !== []) {
+            $order->addCommentToStatusHistory(__(
+                'The restored order oversells these products: %1. Their available quantity is now below zero.',
+                implode(', ', $oversold)
+            ));
+            $this->orderRepository->save($order);
+        }
+    }
+
+    /**
+     * Log a failure to take back the stock of a restored order, and tell the merchant in an order comment
+     *
+     * The payment is taken, so the order is restored all the same.
+     *
+     * @param OrderInterface $order
+     * @param Throwable $e
+     * @return void
+     */
+    private function noteStockNotTaken(OrderInterface $order, Throwable $e): void
+    {
+        $this->logger->critical(sprintf(
+            '[Payment] Stock of restored order %s not taken back: %s',
+            $order->getIncrementId(),
+            $e->getMessage()
+        ));
+        $order->addCommentToStatusHistory(__(
+            'The stock of the restored items could not be taken back. Correct the stock by hand.'
         ));
     }
 

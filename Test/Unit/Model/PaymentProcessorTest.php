@@ -11,6 +11,12 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Model;
 
+use Magento\CatalogInventory\Api\StockConfigurationInterface;
+use Magento\CatalogInventory\Api\StockManagementInterface;
+use Magento\CatalogInventory\Api\StockStateInterface;
+use Magento\Framework\Module\Manager as ModuleManager;
+use Magento\Framework\ObjectManagerInterface;
+use Magento\Store\Model\StoreManagerInterface;
 use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Api\SearchCriteriaInterface;
 use Magento\Framework\Api\SearchResultsInterface;
@@ -36,6 +42,7 @@ use Monei\MoneiPayment\Model\PaymentProcessor;
 use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
 use Monei\MoneiPayment\Model\Service\StatusCodeHandler;
 use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
+use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -168,7 +175,8 @@ class PaymentProcessorTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             $this->paymentDtoFactory,
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock()
         );
 
         $this
@@ -977,7 +985,8 @@ class PaymentProcessorTest extends TestCase
             $orderFactory,
             $this->createVaultPayment,
             $this->paymentDtoFactory,
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock()
         );
 
         return $processor->process('000000001', 'pay_123', ['id' => 'pay_123']);
@@ -1120,7 +1129,8 @@ class PaymentProcessorTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             new PaymentDTOFactory(new StatusCodeHandler()),
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock()
         );
         foreach ($statuses as $status) {
             $result = $processor->process('000000001', 'pay_1', [
@@ -1174,5 +1184,20 @@ class PaymentProcessorTest extends TestCase
         $this->paymentDtoFactory->method('createFromArray')->willReturn($payment);
 
         return $this->paymentProcessor->process('000000001', $payment->getId(), ['id' => $payment->getId()]);
+    }
+
+    /**
+     * Stock of a restored order, over inventory edges that no test here configures
+     */
+    private function restoredOrderStock(): RestoredOrderStock
+    {
+        return new RestoredOrderStock(
+            $this->createMock(ModuleManager::class),
+            $this->createMock(ObjectManagerInterface::class),
+            $this->createMock(StoreManagerInterface::class),
+            $this->createMock(StockManagementInterface::class),
+            $this->createMock(StockConfigurationInterface::class),
+            $this->createMock(StockStateInterface::class)
+        );
     }
 }
