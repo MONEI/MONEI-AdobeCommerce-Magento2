@@ -15,6 +15,7 @@ namespace Monei\MoneiPayment\Test\Unit\Service\Api;
 
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Url;
+use Magento\Payment\Model\InfoInterface;
 use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\Api\PaymentsApi;
@@ -526,5 +527,17 @@ class CreatePaymentTest extends TestCase
 
         // Execute the service
         $this->_createPaymentService->execute($paymentData);
+    }
+
+    /**
+     * Bug: a payment whose answer has no livemode is stored as a test payment, so the live order's signed callbacks
+     * are refused. With no mode stored, the callback falls back to the store's mode.
+     */
+    public function testAPaymentWithoutLivemodeStoresNoMode(): void
+    {
+        $paymentInfo = $this->createMock(InfoInterface::class);
+        $paymentInfo->expects($this->never())->method('setAdditionalInformation');
+
+        CreatePayment::storePaymentMode(new MoneiPayment(['id' => 'pay_1']), $paymentInfo);
     }
 }

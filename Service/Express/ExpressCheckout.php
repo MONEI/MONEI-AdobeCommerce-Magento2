@@ -26,6 +26,7 @@ use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Api\Service\Express\ExpressCheckoutInterface;
 use Monei\MoneiPayment\Model\Payment\Monei;
+use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Service\Quote\GetAddressDetailsByQuoteAddress;
 use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
@@ -375,6 +376,7 @@ class ExpressCheckout implements ExpressCheckoutInterface
             'method' => $methodCode,
             'additional_data' => ['monei_payment_id' => $paymentId],
         ]);
+        CreatePayment::storePaymentMode($payment, $quote->getPayment());
 
         $this->quoteRepository->save($quote);
 

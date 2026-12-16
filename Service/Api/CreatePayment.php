@@ -13,6 +13,7 @@ namespace Monei\MoneiPayment\Service\Api;
 
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Url;
+use Magento\Payment\Model\InfoInterface;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\ApiException;
 use Monei\Model\Address;
@@ -23,6 +24,7 @@ use Monei\Model\PaymentCustomer;
 use Monei\Model\PaymentShippingDetails;
 use Monei\Model\PaymentTransactionType;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
+use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Model\Config\Source\TypeOfPayment;
@@ -165,6 +167,21 @@ class CreatePayment extends AbstractApiService implements CreatePaymentInterface
             },
             $data
         );
+    }
+
+    /**
+     * Store the mode of a created payment in the additional information of the quote or order payment it pays
+     *
+     * @param Payment $payment The created payment
+     * @param InfoInterface $paymentInfo
+     * @return void
+     */
+    public static function storePaymentMode(Payment $payment, InfoInterface $paymentInfo): void
+    {
+        $livemode = $payment->getLivemode();
+        if (is_bool($livemode)) {
+            $paymentInfo->setAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE, $livemode ? 'live' : 'test');
+        }
     }
 
     /**

@@ -44,7 +44,7 @@ use Throwable;
  *   the amount, as of a signed payment. GetPayment answers from the fetched model, so processing does not fetch
  *   again.
  * - Else (a manual pk_ key): v1 with that key.
- * A signed body of the other mode changes nothing.
+ * A signed body of another mode than the one the order's payment was created in changes nothing.
  */
 class CallbackVerifier
 {
@@ -191,8 +191,9 @@ class CallbackVerifier
     }
 
     /**
-     * Accept a signed body of the order store's mode. A signature of the other mode proves the body, not that it
-     * may change this order: a test payment must not settle a live order.
+     * Accept a signed body of the mode the order's payment was created in, or of the order store's mode when the
+     * order has none stored. A signature of the other mode proves the body, not that it may change this order: a
+     * test payment must not settle a live order.
      *
      * @param string $body
      * @param string $mode The mode whose key or secret proved the body
@@ -202,7 +203,9 @@ class CallbackVerifier
      */
     private function signed(string $body, string $mode, string $storeMode, Order $order): array
     {
-        if ($mode !== $storeMode) {
+        $payment = $order->getPayment();
+        $paymentMode = $payment ? $payment->getAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE) : null;
+        if ($mode !== (in_array($paymentMode, ['test', 'live'], true) ? $paymentMode : $storeMode)) {
             return self::refused(200, 'livemode');
         }
 

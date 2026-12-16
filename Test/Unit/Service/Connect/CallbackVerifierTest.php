@@ -489,6 +489,43 @@ class CallbackVerifierTest extends VerifierTestCase
     }
 
     /**
+     * Bug: after the merchant switches test to live, the signed callback of a payment made in test mode is refused,
+     * so its paid order never settles; or a test payment settles an order whose payment was made in live mode. An
+     * unknown stored value counts as none: the store's mode decides.
+     *
+     * @dataProvider storedPaymentModes
+     */
+    public function testASignedCallbackIsCheckedAgainstTheModeOfTheOrdersPayment(
+        string $storeMode,
+        string $paymentMode,
+        array $expected
+    ): void {
+        $this->config = [
+            self::STORE . 'mode' => $storeMode,
+            self::STORE . 'production_api_key' => 'mk_live_key',
+            self::STORE . 'production_signing_secret' => 'mksec_live_secret',
+            self::STORE . 'test_api_key' => self::KEY,
+            self::STORE . 'test_signing_secret' => self::SECRET,
+        ];
+        $this->orders = ['000000101' => ['paymentId' => '', 'paymentMode' => $paymentMode]];
+        $body = self::body(self::paymentFields('SUCCEEDED', ['livemode' => false]));
+
+        $decision = $this->verifier()->verify($body, self::sign($body, 'v2', self::SECRET));
+
+        $this->assertSame($expected, [$decision['status'], $decision['reason'], $decision['order']]);
+        $this->assertSame([], $this->fetches);
+    }
+
+    public function storedPaymentModes(): array
+    {
+        return [
+            'made in test, store now live' => ['2', 'test', [200, 'ok', 7]],
+            'made in live, store now test' => ['1', 'live', [200, 'livemode', null]],
+            'unknown value, store in test' => ['1', 'sandbox', [200, 'ok', 7]],
+        ];
+    }
+
+    /**
      * Bug: the callback is matched to an order of another store with the same increment id (increment ids repeat
      * across stores), or checked with the request store's credentials, so a payment of website A settles an order
      * of website B, or a store with its own key fetches with another store's key and answers 503 for days.

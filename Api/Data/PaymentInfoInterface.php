@@ -37,6 +37,12 @@ interface PaymentInfoInterface
     public const PAYMENT_CURRENCY = 'monei_payment_currency';
 
     /**
+     * Mode of the payment at its creation: 'test' or 'live'. A callback is checked against this mode, not the store's
+     * current one, so a payment made before a mode switch still settles its order.
+     */
+    public const PAYMENT_MODE = 'monei_payment_mode';
+
+    /**
      * Last update timestamp in Monei
      */
     public const PAYMENT_UPDATED_AT = 'monei_payment_updated_at';
