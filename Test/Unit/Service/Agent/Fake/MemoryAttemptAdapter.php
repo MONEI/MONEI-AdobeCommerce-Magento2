@@ -300,7 +300,7 @@ class MemoryAttemptAdapter extends Mysql
     }
 
     /**
-     * Check a row against `column = ?` and `column < ?` conditions
+     * Check a row against `column = ?`, `column < ?`, `column >= ?` and `column <= ?` conditions
      *
      * @param array<string, string|null> $row
      * @param array<int, array{0: string, 1: mixed}> $conditions
@@ -309,7 +309,7 @@ class MemoryAttemptAdapter extends Mysql
     private function matches(array $row, array $conditions): bool
     {
         foreach ($conditions as [$condition, $value]) {
-            if (!preg_match('/^(\w+) (=|<) \?$/', $condition, $match)) {
+            if (!preg_match('/^(\w+) (=|<|>=|<=) \?$/', $condition, $match)) {
                 throw new \LogicException('The fake cannot read the condition ' . $condition);
             }
             $this->checkColumn($match[1]);
@@ -318,7 +318,13 @@ class MemoryAttemptAdapter extends Mysql
                 return false;
             }
             $order = $this->compare($stored, $this->stored($value));
-            if ($match[2] === '=' ? $order !== 0 : $order >= 0) {
+            $isMatch = [
+                '=' => $order === 0,
+                '<' => $order < 0,
+                '>=' => $order >= 0,
+                '<=' => $order <= 0,
+            ][$match[2]];
+            if (!$isMatch) {
                 return false;
             }
         }

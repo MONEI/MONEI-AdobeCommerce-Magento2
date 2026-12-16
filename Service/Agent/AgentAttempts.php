@@ -113,6 +113,24 @@ class AgentAttempts
     }
 
     /**
+     * Get the rows reserved in a time window
+     *
+     * @param int $from Unix timestamp, included
+     * @param int $to Unix timestamp, included
+     * @return array[]
+     */
+    public function startedBetween(int $from, int $to): array
+    {
+        $connection = $this->connection();
+        $select = $connection->select()
+            ->from($this->table())
+            ->where('started_at >= ?', $from)
+            ->where('started_at <= ?', $to);
+
+        return array_map(fn (array $row): array => $this->normalise($row), $connection->fetchAll($select));
+    }
+
+    /**
      * Get the row of the attempt that placed an order
      *
      * @param int $orderEntityId

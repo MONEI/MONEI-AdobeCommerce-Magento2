@@ -23,6 +23,7 @@ use Magento\Store\Model\StoreManagerInterface;
 use Magento\Tax\Helper\Data as TaxHelper;
 use Monei\MoneiPayment\Api\PaymentProcessorInterface;
 use Monei\MoneiPayment\Controller\Agent\Order;
+use Monei\MoneiPayment\Cron\CleanUpAgentOrders;
 use Monei\MoneiPayment\Service\Agent\AgentCatalog;
 use Monei\MoneiPayment\Service\Agent\AgentHandlerInterface;
 use Monei\MoneiPayment\Service\Agent\AgentRoutes;
@@ -2025,6 +2026,85 @@ class AgentContractTest extends TestCase
             'an agent order, the return page' => [true, 'return', ['new', null]],
             'an agent order, the pending-orders cron' => [true, 'cron', ['new', null]],
             'an ordinary order, the return page' => [false, 'return', ['processing', 1]],
+        ];
+    }
+
+    /**
+     * Plan P137 and table 6, D5. 24 h after an AgentCheckout's last attempt, the cron cancels each order still `new`
+     * whose attempt is closed or can get no payment, and writes the close mark first. It keeps an order whose
+     * payment can still pay (open, paid, or a failed fetch), an order younger than 24 h, and an order that is no
+     * longer `new`. Bug: an abandoned order holds stock for ever, the cron cancels a buyer still on the 3DS page or
+     * an order paid while its callback is late, or its cancel reads as a merchant cancel.
+     *
+     * @dataProvider abandonedAttempts
+     */
+    public function testTheCleanupCronCancelsOnlyOrdersNoPaymentCanPay(array $earlier, array $expected): void
+    {
+        $order = $this->storeEarlier($earlier + ['age' => 86400]);
+
+        (new CleanUpAgentOrders($this->agentOrder()))->execute();
+
+        $this->assertSame($expected, [$order->getState(), !empty($this->attemptRow(1)['result']['closed'])]);
+    }
+
+    public function abandonedAttempts(): array
+    {
+        return [
+            'no payment, creating' => [['state' => 'creating'], ['canceled', true]],
+            'no payment, unknown' => [['state' => 'unknown'], ['canceled', true]],
+            'no payment, blocked' => [['state' => 'creating', 'blocked' => true], ['canceled', true]],
+            'closed, its cancel skipped' => [['closed' => true], ['canceled', true]],
+            'an unconfirmed card PENDING' => [['fetch' => 'PENDING', 'next' => 'CONFIRM'], ['canceled', true]],
+            'a FAILED payment' => [['fetch' => 'FAILED'], ['canceled', true]],
+            'an open Bizum push' => [['fetch' => 'PENDING'], ['new', false]],
+            'a SUCCEEDED payment whose callback is late' => [['fetch' => 'SUCCEEDED'], ['new', false]],
+            'the fetch fails' => [['fetch' => 'throws'], ['new', false]],
+            'no payment, 1 s before 24 h' => [['state' => 'unknown', 'age' => 86399], ['new', false]],
+            'an unconfirmed card PENDING, 1 h' => [['fetch' => 'PENDING', 'next' => 'CONFIRM', 'age' => 3600], ['new', false]],
+            'a PENDING callback set processing' => [
+                ['state' => 'unknown', 'order' => ['state' => 'processing']],
+                ['processing', false],
+            ],
+        ];
+    }
+
+    /**
+     * Plan P136, D18 and table 6. The cron links an order placed before the process died (no `order_entity_id`)
+     * and cancels it. It skips an AgentCheckout whose order call holds the checkout lock, and one whose latest
+     * attempt is younger than 24 h. Bug: an unlinked order holds stock for ever, or the cron cancels while a
+     * submit decides on the same checkout.
+     *
+     * @dataProvider cleanupCases
+     */
+    public function testTheCleanupCronLinksUnlinkedOrdersAndSkipsBusyOrRecentCheckouts(callable $setup, string $state): void
+    {
+        $order = $this->storeEarlier(['state' => 'creating', 'age' => 86400]);
+        $setup($this);
+
+        (new CleanUpAgentOrders($this->agentOrder()))->execute();
+
+        $this->assertSame([$state, (int) $order->getEntityId()], [$order->getState(), $this->attemptRow(1)['order_entity_id']]);
+    }
+
+    public function cleanupCases(): array
+    {
+        return [
+            'an order with no order_entity_id' => [
+                static function (self $test) {
+                    $test->attemptTable->rows['ucs_contract_test' . "\0" . '1']['order_entity_id'] = null;
+                },
+                'canceled',
+            ],
+            'an order call holds the checkout lock' => [
+                static function (self $test) {
+                    $test->locks->busy['monei_agent_checkout_' . hash('sha256', 'ucs_contract_test')] = true;
+                },
+                'new',
+            ],
+            'a later attempt started 1 min ago' => [
+                static fn (self $test) => $test->storeEarlier(['state' => 'creating', 'age' => 60], 2),
+                'new',
+            ],
         ];
     }
 

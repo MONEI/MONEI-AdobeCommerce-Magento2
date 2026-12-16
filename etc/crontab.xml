@@ -14,5 +14,8 @@
     <job name="monei_retry_agent_registration" instance="Monei\MoneiPayment\Cron\RetryAgentRegistration" method="execute">
       <schedule>*/5 * * * *</schedule>
     </job>
+    <job name="monei_clean_up_agent_orders" instance="Monei\MoneiPayment\Cron\CleanUpAgentOrders" method="execute">
+      <schedule>30 * * * *</schedule>
+    </job>
   </group>
 </config>

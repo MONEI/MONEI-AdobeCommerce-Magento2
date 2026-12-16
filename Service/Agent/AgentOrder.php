@@ -45,9 +45,9 @@ use Throwable;
  * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout (contract v1.2).
  *
  * Each attempt places a new order. A new attempt starts only when the latest earlier attempt is closed, and it
- * cancels that attempt's order first. The verified payment callback settles an agent order (onPayment). The design
- * is the "Attempt state × event table" of the Magento agent seller plan (Task 10). Locks: the checkout lock, then
- * the order lock, never the reverse.
+ * cancels that attempt's order first. The verified payment callback settles an agent order (onPayment), and a cron
+ * cancels the orders that hold stock with no payment (cleanUp). The design is the "Attempt state × event table" of
+ * the Magento agent seller plan (Task 10). Locks: the checkout lock, then the order lock, never the reverse.
  */
 class AgentOrder
 {
@@ -58,6 +58,12 @@ class AgentOrder
     private const CLOSE_AFTER = 600;
 
     private const LOCK_WAIT = 10;
+
+    /** Seconds after an AgentCheckout's last attempt that its unpaid orders stop holding stock */
+    private const ABANDONED_AFTER = 86400;
+
+    /** The cleanup looks back this far only: the table keeps every row */
+    private const CLEAN_UP_WINDOW = 7 * 86400;
 
     private const PAID = ['SUCCEEDED', 'AUTHORIZED', 'PAID_OUT'];
 
@@ -71,6 +77,9 @@ class AgentOrder
     private const OPEN_ATTEMPT = 'open';
     private const CLOSED_ATTEMPT = 'closed';
     private const FAILED_ATTEMPT = 'failed';
+
+    /** The order states a module cancel may cancel; a paid order never */
+    private const CANCELLABLE = [Order::STATE_NEW, Order::STATE_PROCESSING];
 
     /** The outcomes of a module cancel */
     private const CANCEL_DONE = 'done';
@@ -330,6 +339,33 @@ class AgentOrder
         }
 
         return true;
+    }
+
+    /**
+     * Cancel the agent orders that still hold stock 24 h after their AgentCheckout's last attempt, with no payment
+     * that can still pay them
+     *
+     * An AgentCheckout whose order call runs now is skipped: the next run sees it.
+     *
+     * @return void
+     */
+    public function cleanUp(): void
+    {
+        $now = $this->now();
+        $rows = $this->attempts->startedBetween($now - self::CLEAN_UP_WINDOW, $now - self::ABANDONED_AFTER);
+        foreach (array_unique(array_column($rows, 'checkout_id')) as $checkoutId) {
+            $lock = self::checkoutLock($checkoutId);
+            if (!$this->locks->lock($lock, 0)) {
+                continue;
+            }
+            try {
+                $this->cleanUpCheckout($checkoutId, $now);
+            } catch (Throwable $e) {
+                $this->logger->error('[Agent] Cleanup failed', ['checkoutId' => $checkoutId, 'error' => $e->getMessage()]);
+            } finally {
+                $this->locks->unlock($lock);
+            }
+        }
     }
 
     /**
@@ -900,6 +936,52 @@ class AgentOrder
     }
 
     /**
+     * Cancel the unpaid orders of an abandoned AgentCheckout (plan table 6), under its checkout lock
+     *
+     * @param string $checkoutId
+     * @param int $now
+     * @return void
+     */
+    private function cleanUpCheckout(string $checkoutId, int $now): void
+    {
+        $rows = $this->attempts->forCheckout($checkoutId);
+        if ($rows === [] || max(array_column($rows, 'started_at')) > $now - self::ABANDONED_AFTER) {
+            return;
+        }
+        foreach ($rows as $row) {
+            $storeId = (int) $row['store_id'];
+            $order = $row['order_entity_id'] !== null
+                ? $this->loadOrder($row['order_entity_id'])
+                : $this->loadOrderByRef((string) $row['increment_id'], $storeId);
+            if ($order === null) {
+                if (empty($row['result']['closed'])) {
+                    $this->close($row, self::refusal('unknown', $row['increment_id']));
+                }
+                continue;
+            }
+            if ($row['order_entity_id'] === null) {
+                // The process died between the order commit and linkOrder.
+                $this->attempts->linkOrder($checkoutId, $row['attempt'], (int) $order->getEntityId());
+                $row['order_entity_id'] = (int) $order->getEntityId();
+            }
+            if ($order->getState() !== Order::STATE_NEW) {
+                continue;
+            }
+            if (isset($row['result']['paymentId']) && empty($row['result']['closed'])) {
+                // A failed fetch classifies as open: it can hide a paid payment.
+                $class = $this->classify($row, $this->fetchPayment($row));
+                if (!in_array($class, [self::CLOSED_ATTEMPT, self::FAILED_ATTEMPT], true)) {
+                    continue;
+                }
+            }
+            if (empty($row['result']['closed'])) {
+                $this->close($row, self::refusal('unknown', $row['increment_id']));
+            }
+            $this->cancelOrder($row, $storeId, [Order::STATE_NEW]);
+        }
+    }
+
+    /**
      * Mark a row closed, then cancel its order
      *
      * The mark comes first: a cancel with no mark reads as a merchant cancel.
@@ -932,9 +1014,10 @@ class AgentOrder
      *
      * @param array $row
      * @param int $storeId
+     * @param string[] $states The order states to cancel; a paid order is never cancelled
      * @return string CANCEL_DONE also when there is nothing to cancel
      */
-    private function cancelOrder(array $row, int $storeId): string
+    private function cancelOrder(array $row, int $storeId, array $states = self::CANCELLABLE): string
     {
         $orderRef = (string) $row['increment_id'];
         if (!$this->orderLocks->lockOrder($orderRef)) {
@@ -947,9 +1030,7 @@ class AgentOrder
             $order = $row['order_entity_id'] !== null
                 ? $this->loadOrder((int) $row['order_entity_id'])
                 : $this->loadOrderByRef($orderRef, $storeId);
-            if ($order === null
-                || !($order->getState() === Order::STATE_NEW
-                    || ($order->getState() === Order::STATE_PROCESSING && !self::isPaid($order)))) {
+            if ($order === null || !in_array($order->getState(), $states, true) || self::isPaid($order)) {
                 return self::CANCEL_DONE;
             }
             if (!$order->canCancel()) {
