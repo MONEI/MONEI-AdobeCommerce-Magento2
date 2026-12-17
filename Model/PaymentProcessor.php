@@ -299,8 +299,11 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param string $source self::SOURCE_CALLBACK or self::SOURCE_FETCH
      * @return bool
      */
-    public function processPayment(OrderInterface $order, PaymentDTO $payment, string $source = self::SOURCE_FETCH): bool
-    {
+    public function processPayment(
+        OrderInterface $order,
+        PaymentDTO $payment,
+        string $source = self::SOURCE_FETCH
+    ): bool {
         $orderId = $order->getEntityId();
         $incrementId = $order->getIncrementId();
         $paymentId = $payment->getId();
@@ -412,8 +415,12 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param string $source
      * @return bool
      */
-    private function doProcessPayment(OrderInterface $order, PaymentDTO $payment, string $incrementId, string $source): bool
-    {
+    private function doProcessPayment(
+        OrderInterface $order,
+        PaymentDTO $payment,
+        string $incrementId,
+        string $source
+    ): bool {
         $paymentId = $payment->getId();
         $this->logger->info(sprintf(
             '[Payment] Processing order %s, payment %s, status: %s',

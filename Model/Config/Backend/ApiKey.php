@@ -190,9 +190,7 @@ class ApiKey extends CredentialValue
         $this->configResource->addCommitCallback(function () use ($scope, $scopeId, $mode, $oldKey) {
             $advertised = $this->registration->retire($scope, $scopeId, $mode, $oldKey);
             if ($advertised !== null) {
-                $this->messageManager->addErrorMessage(
-                    __('MONEI may still advertise the agent shop %1. Revoke the old key in the MONEI Dashboard.', $advertised)
-                );
+                $this->messageManager->addErrorMessage(ConnectService::advertisedMessage($advertised));
             }
         });
     }

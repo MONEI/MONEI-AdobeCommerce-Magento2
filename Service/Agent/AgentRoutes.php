@@ -147,7 +147,8 @@ class AgentRoutes
      */
     private static function isValid(array $request): bool
     {
-        if (!is_string($request['agentCheckoutId'] ?? null) || !preg_match(self::CHECKOUT_ID, $request['agentCheckoutId'])
+        if (!is_string($request['agentCheckoutId'] ?? null)
+            || !preg_match(self::CHECKOUT_ID, $request['agentCheckoutId'])
             || !is_string($request['currency'] ?? null) || !preg_match('/^[A-Z]{3}\z/', $request['currency'])
             || !is_array($request['lines'] ?? null) || $request['lines'] === [] || !array_is_list($request['lines'])
             || (isset($request['selectedShipping']) && !self::isId($request['selectedShipping']))) {

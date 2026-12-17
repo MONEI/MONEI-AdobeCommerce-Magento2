@@ -23,7 +23,7 @@ use Monei\MoneiClient;
  */
 class AgentSignature
 {
-    public const MAX_BODY = 262144;
+    private const MAX_BODY = 262144;
     private const MAX_AGE = 300;
 
     /**
@@ -62,7 +62,7 @@ class AgentSignature
         }
         $request = json_decode($body, true);
         if (!is_array($request) || ($request['type'] ?? null) !== $type
-            || !in_array($request['mode'] ?? null, ['test', 'live'], true)) {
+            || !in_array($request['mode'] ?? null, AgentRegistration::MODES, true)) {
             return null;
         }
         $registration = $this->registration->registrationFor($storeId, $request['mode']);

@@ -420,6 +420,20 @@ class ConnectService
     }
 
     /**
+     * Get the text for an AgentShop whose deregistration failed
+     *
+     * @param string $name The AgentShop profile URL or storefront address
+     * @return string
+     */
+    public static function advertisedMessage(string $name): string
+    {
+        return (string) __(
+            'MONEI may still advertise the agent shop %1. Revoke the old key in the MONEI Dashboard.',
+            $name
+        );
+    }
+
+    /**
      * Switch each returned mode whose new key passes the test call
      *
      * @param array $result The result of Broker::exchange()

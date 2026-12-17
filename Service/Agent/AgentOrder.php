@@ -17,9 +17,9 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Framework\Phrase;
 use Magento\Framework\Stdlib\DateTime\DateTime;
-use Magento\Quote\Model\QuoteManagement;
 use Magento\Quote\Api\CartRepositoryInterface;
 use Magento\Quote\Model\Quote;
+use Magento\Quote\Model\QuoteManagement;
 use Magento\Sales\Api\Data\OrderAddressInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
@@ -299,7 +299,8 @@ class AgentOrder
 
             return false;
         }
-        $isAttemptAmount = $payment->getAmountInCents() === $row['amount'] && $payment->getCurrency() === $row['currency'];
+        $isAttemptAmount = $payment->getAmountInCents() === $row['amount']
+            && $payment->getCurrency() === $row['currency'];
         if (!isset($row['result']['paymentId']) && $isAttemptAmount) {
             $this->attempts->linkPayment($row['checkout_id'], $row['attempt'], [
                 'paymentId' => $payment->getId(),
@@ -361,7 +362,10 @@ class AgentOrder
             try {
                 $this->cleanUpCheckout($checkoutId, $now);
             } catch (Throwable $e) {
-                $this->logger->error('[Agent] Cleanup failed', ['checkoutId' => $checkoutId, 'error' => $e->getMessage()]);
+                $this->logger->error('[Agent] Cleanup failed', [
+                    'checkoutId' => $checkoutId,
+                    'error' => $e->getMessage(),
+                ]);
             } finally {
                 $this->locks->unlock($lock);
             }
@@ -669,7 +673,10 @@ class AgentOrder
             $this->quoteRepository->save($cart);
             $order = $this->cartManagement->submit($cart);
         } catch (Throwable $e) {
-            $this->logger->warning('[Agent] Order submit failed', ['orderRef' => $orderRef, 'error' => $e->getMessage()]);
+            $this->logger->warning('[Agent] Order submit failed', [
+                'orderRef' => $orderRef,
+                'error' => $e->getMessage(),
+            ]);
             $order = null;
         }
         if (!$order instanceof Order) {
@@ -732,7 +739,10 @@ class AgentOrder
         } catch (ApiException $e) {
             $answer = self::createError($e, $orderRef);
         } catch (Throwable $e) {
-            $this->logger->error('[Agent] Payment create failed', ['orderRef' => $orderRef, 'error' => $e->getMessage()]);
+            $this->logger->error('[Agent] Payment create failed', [
+                'orderRef' => $orderRef,
+                'error' => $e->getMessage(),
+            ]);
             $answer = self::refusal('unknown', $orderRef);
         }
 
@@ -811,7 +821,9 @@ class AgentOrder
                 return null;
             }
 
-            return self::refusal($this->now() < $row['started_at'] + self::CREATE_WINDOW ? 'in_flight' : 'unknown', $orderRef);
+            $code = $this->now() < $row['started_at'] + self::CREATE_WINDOW ? 'in_flight' : 'unknown';
+
+            return self::refusal($code, $orderRef);
         }
 
         return self::refusal('unknown', $orderRef);

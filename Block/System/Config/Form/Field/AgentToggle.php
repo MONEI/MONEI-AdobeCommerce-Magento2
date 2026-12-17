@@ -25,8 +25,8 @@ use Throwable;
  *
  * It shows only while MONEI has agent checkout on, and only at a Connect scope, at a scope with an enabled
  * registration in any mode (so the merchant can turn off an AgentShop of a mode that is no longer current), or
- * while agent sales are on at a scope that must reconnect. Each render (the admin config page load) also retries and aligns the registrations, at
- * most once a minute.
+ * while agent sales are on at a scope that must reconnect. Each render (the admin config page load) also retries
+ * and aligns the registrations, at most once a minute.
  *
  * The registration state holds the signing secret: only named fields of it reach the page.
  */
@@ -89,7 +89,7 @@ class AgentToggle extends Field
         $mode = $this->registration->mode($scope, $scopeId);
         $reconnect = false;
         $registered = false;
-        foreach (['live', 'test'] as $anyMode) {
+        foreach (AgentRegistration::MODES as $anyMode) {
             $state = $this->registration->state($scope, $scopeId, $anyMode);
             $reconnect = $reconnect || !empty($state['reconnect']);
             $registered = $registered || !empty($state['enabled']);
@@ -164,7 +164,10 @@ class AgentToggle extends Field
         if (isset($state['duplicateOf'])) {
             $messages[] = [
                 'error',
-                __('Another scope (%1) already sells this storefront through AI agents in this mode.', $state['duplicateOf']),
+                __(
+                    'Another scope (%1) already sells this storefront through AI agents in this mode.',
+                    $state['duplicateOf']
+                ),
             ];
         }
         $html = '';
@@ -173,7 +176,7 @@ class AgentToggle extends Field
                 . '</div>';
         }
         if (!empty($state['enabled']) && !empty($state['profileUrl'])) {
-            $feedUrl = 'https://' . $state['host'] . $state['installPrefix'] . '/' . AgentFeed::FILE;
+            $feedUrl = AgentRegistration::storefrontUrl($state) . '/' . AgentFeed::FILE;
             $html .= '<p class="note"><a href="' . $this->_escaper->escapeUrl((string) $state['profileUrl'])
                 . '" target="_blank" rel="noopener noreferrer">'
                 . $this->_escaper->escapeHtml((string) __('Agent shop profile')) . '</a></p>'

@@ -190,7 +190,7 @@ class AgentFeed
         if (!$enabled) {
             return self::refusal(404, 'not_found');
         }
-        $gzip = $this->file($storeId, $mode, 'https://' . $state['host'] . $state['installPrefix'] . '/');
+        $gzip = $this->file($storeId, $mode, AgentRegistration::storefrontUrl($state) . '/');
         if ($gzip === null) {
             return self::refusal(503, 'unavailable', ['Retry-After' => '1']);
         }
@@ -391,7 +391,7 @@ class AgentFeed
      */
     private function prices(Product $item, int $storeId, string $currency): ?array
     {
-        ['active' => $active, 'regular' => $regular] = $this->guestPrice->cents($item, $storeId);
+        ['active' => $active, 'regular' => $regular] = $this->guestPrice->unitPrices($item, $storeId);
         if ($active <= 0) {
             return null;
         }

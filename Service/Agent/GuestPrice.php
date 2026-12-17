@@ -93,7 +93,7 @@ class GuestPrice
      * @param int $storeId
      * @return array{active: int, regular: int}
      */
-    public function cents(Product $product, int $storeId): array
+    public function unitPrices(Product $product, int $storeId): array
     {
         // Without a group on the product, tier and catalog rule prices take the session's group.
         $product->setCustomerGroupId(GroupInterface::NOT_LOGGED_IN_ID);

@@ -19,6 +19,7 @@ use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Store\Model\ScopeInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
+use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface as ModuleConfig;
 use Monei\MoneiPayment\Model\Config\Source\Mode;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Connect\ConnectService;
@@ -50,7 +51,7 @@ class AgentRegistration
     private const TIMEOUT = 4;
     /** Seconds: longer than one PUT. */
     private const LOCK_WAIT = 10;
-    private const MODES = ['test', 'live'];
+    public const MODES = ['test', 'live'];
 
     /**
      * @var CurlFactory
@@ -403,12 +404,48 @@ class AgentRegistration
         // A failed deregister can leave a registration enabled: the committed toggle decides too. The payment takes
         // its key from the config cache, so a mode locked in env.php or config.php that differs from the committed
         // row would charge in the other mode.
-        $paymentMode = $this->scopeConfig->getValue('payment/monei/mode', ScopeInterface::SCOPE_STORE, $storeId);
+        $paymentMode = $this->scopeConfig->getValue(ModuleConfig::MODE, ScopeInterface::SCOPE_STORE, $storeId);
         $enabled = !empty($registration['enabled'])
             && $this->isToggleOn(ScopeInterface::SCOPE_STORES, $storeId)
             && self::modeName($paymentMode) === $mode;
 
         return ['mode' => $mode, 'registration' => $registration, 'enabled' => $enabled];
+    }
+
+    /**
+     * Check whether a scope has an `mk_` key for a mode at that exact scope
+     *
+     * @param string $scope
+     * @param int $scopeId
+     * @param string $mode
+     * @return bool
+     */
+    public function isConnectScope(string $scope, int $scopeId, string $mode): bool
+    {
+        return strpos((string) $this->committed(ConnectService::path($mode, 'api_key'), $scope, $scopeId), 'mk_') === 0;
+    }
+
+    /**
+     * Get the committed mode in effect at a scope
+     *
+     * @param string $scope
+     * @param int $scopeId
+     * @return string live or test
+     */
+    public function mode(string $scope, int $scopeId): string
+    {
+        return self::modeName($this->inherited(ModuleConfig::MODE, $scope, $scopeId));
+    }
+
+    /**
+     * Get the storefront address of a registration, with no trailing slash
+     *
+     * @param array $state
+     * @return string
+     */
+    public static function storefrontUrl(array $state): string
+    {
+        return 'https://' . ($state['host'] ?? '') . ($state['installPrefix'] ?? '');
     }
 
     /**
@@ -619,7 +656,7 @@ class AgentRegistration
      */
     private function withLock(string $scope, int $scopeId, string $mode, callable $work): bool
     {
-        $name = 'monei_agent_registration_' . $scope . '_' . $scopeId . '_' . $mode;
+        $name = $this->flagCode($scope, $scopeId, $mode);
         if (!$this->lockManager->lock($name, self::LOCK_WAIT)) {
             return false;
         }
@@ -820,40 +857,15 @@ class AgentRegistration
     }
 
     /**
-     * Check whether a scope has an `mk_` key for a mode at that exact scope
-     *
-     * @param string $scope
-     * @param int $scopeId
-     * @param string $mode
-     * @return bool
-     */
-    public function isConnectScope(string $scope, int $scopeId, string $mode): bool
-    {
-        return strpos((string) $this->committed(ConnectService::path($mode, 'api_key'), $scope, $scopeId), 'mk_') === 0;
-    }
-
-    /**
      * Check whether the committed toggle in effect at a scope is on
      *
      * @param string $scope
      * @param int $scopeId
      * @return bool
      */
-    public function isToggleOn(string $scope, int $scopeId): bool
+    private function isToggleOn(string $scope, int $scopeId): bool
     {
         return (bool) (int) $this->inherited(self::TOGGLE_PATH, $scope, $scopeId);
-    }
-
-    /**
-     * Get the committed mode in effect at a scope
-     *
-     * @param string $scope
-     * @param int $scopeId
-     * @return string live or test
-     */
-    public function mode(string $scope, int $scopeId): string
-    {
-        return self::modeName($this->inherited('payment/monei/mode', $scope, $scopeId));
     }
 
     /**
@@ -992,7 +1004,7 @@ class AgentRegistration
             return (string) $state['profileUrl'];
         }
 
-        return 'https://' . ($state['host'] ?? '') . ($state['installPrefix'] ?? '');
+        return self::storefrontUrl($state);
     }
 
     /**

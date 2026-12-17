@@ -13,6 +13,7 @@ namespace Monei\MoneiPayment\Service\Agent;
 
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\DB\Adapter\AdapterInterface;
+use Throwable;
 
 /**
  * The attempt rows of each AgentCheckout in `monei_agent_attempt`, one row per (checkout_id, attempt).
@@ -308,7 +309,7 @@ class AgentAttempts
             $connection->commit();
 
             return $changed;
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             $connection->rollBack();
             throw $e;
         }
