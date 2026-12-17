@@ -153,10 +153,11 @@ AI shopping agents can buy from your store through MONEI. MONEI asks the store f
 1. Connect the scope with **Connect with MONEI** (see above). Manual API keys cannot sell through agents.
 2. In **Stores → Configuration → Sales → Payment Methods → MONEI**, at the connected scope, set **Sell through AI agents** to **Yes** and save.
 3. Keep **MONEI Card Insite** and **MONEI Bizum Insite** enabled for the methods that agents can use.
+4. Keep Magento cron running. A cron job sends a failed registration again every 5 minutes. Another cron job cancels unpaid agent orders every hour.
 
 The field shows only at a connected scope and only while MONEI offers AI agent checkout. When it is on, the field shows a link to the agent shop profile and the product feed URL.
 
-The setting registers the store with MONEI in the scope's current mode. In test mode, agents make test payments. When you change the mode, the module registers the store in the new mode. **No** removes the registration. **Disconnect** removes it and sets the field to **No**. If the field shows **Reconnect with MONEI**, connect the scope again.
+The setting registers the store with MONEI in the scope's current mode. In test mode, agents make test payments. When you change the mode, the module registers the store in the new mode. If you change the mode with `bin/magento config:set`, open the Payment Methods page once after it: this registers the new mode. **No** removes the registration. **Disconnect** removes it and sets the field to **No**. If the field shows **Reconnect with MONEI**, connect the scope again.
 
 ### Product feed
 
@@ -166,7 +167,7 @@ The store serves an OpenAI product feed. Its URL is the base URL of the scope's 
 {store view base URL}monei-agent-feed.jsonl.gz
 ```
 
-For example, `https://shop.example/default/monei-agent-feed.jsonl.gz` when the store code is in the URL. Use the URL that the field shows. Other store views of the scope answer 404 at this path. The feed lists the products that a guest can buy on that store view. It needs no login. The feed is cached for 60 seconds. When **Sell through AI agents** is **No**, the URL answers 404.
+For example, `https://shop.example/default/monei-agent-feed.jsonl.gz` when the store code is in the URL. Use the URL that the field shows. Other store views of the scope answer 404 at this path. The feed lists the products that a guest can buy on that store view: simple and virtual products, and the variants of configurable products. It leaves out a product with no image. It needs no login. The feed is cached for 60 seconds. When **Sell through AI agents** is **No**, the URL answers 404.
 
 ### Web server, Varnish and CDN
 
@@ -181,5 +182,12 @@ For example, `https://shop.example/default/monei-agent-feed.jsonl.gz` when the s
 - **One order per attempt.** Each attempt of an agent checkout has its own Magento order. Before a new attempt, the module checks the payment of the latest earlier attempt only. If an older card payment of the same checkout goes on to 3D Secure after a newer attempt failed, a second payment can start. If both payments succeed, the order of the second success is not paid, and its comment names the payment to refund.
 - **Hold and cancel.** A hold or a cancel stops new attempts only when it is on one of the latest orders of the checkout. A hold or a cancel on an older order does not.
 - **Payment by hand.** A failed agent payment cancels its order, and Magento cannot invoice a cancelled order. To take a payment outside MONEI, invoice the order before its payment fails.
-- **Currencies.** Agents cannot buy in JPY or JOD, or in a currency that MONEI does not support.
+- **Currencies.** Agents can buy only in EUR, USD, GBP, CHF, SEK, DKK and PLN. The base currency of the store view must be one of them. Otherwise the store refuses every agent order.
+- **Product types.** Agents cannot buy bundle, grouped or downloadable products, or products with a required custom option. The feed does not list them.
+- **Virtual products.** An order of only virtual products needs a billing address from the agent. Without one, the store answers that the total changed.
+- **Orders to review.** Some agent payments need a decision from you. An AUTHORIZED payment, or a payment whose amount, currency or lines differ from its order, puts the order on hold. A second successful payment of the same checkout leaves its order cancelled. Each case adds an order comment. Check these orders, then invoice the order or refund the payment by hand.
+- **Unpaid orders.** The cleanup cron job runs every hour, so an unpaid agent order can hold its stock for up to 25 hours. The job checks attempts of the last 7 days only. If cron stops for longer, cancel the old unpaid agent orders by hand.
+- **Feed build.** The store builds the feed in the request that asks for it, at most once a minute. On a large catalog this request is slow. If the build takes longer than the PHP time limit, the store cannot serve the feed.
+- **Settings in env.php.** Set the mode, **Sell through AI agents** and the API keys in the admin. The module reads them from the database. If `env.php` or `config.php` sets another mode than the database, the store refuses agent orders.
+- **Disconnect of a website or store view.** After **Disconnect** at a website or a store view, that scope does not sell through agents, also when a parent scope sells. To sell there again, connect that scope again.
 - **OpenAI.** OpenAI has not yet confirmed the feed format and URL. OpenAI's standard upload targets the US.

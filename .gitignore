@@ -35,5 +35,6 @@ playwright-report/
 # PHPUnit
 .phpunit.result.cache
 
-# Internal plans: keep local, never commit (public repo)
+# Internal plans: keep local, never commit (public repo). Exception: the tracked shared contract,
+# docs/plans/20261130-agent-shop-contract.md (see docs/DEVELOPMENT.md).
 docs/plans/

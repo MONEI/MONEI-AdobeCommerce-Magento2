@@ -138,6 +138,8 @@ Without them, the module calls the production API and broker. A dev key does not
 
 ## Agent Sales Test
 
+The agent shop contract that MONEI and the plugins share is `docs/plans/20261130-agent-shop-contract.md`. It is the only tracked file in `docs/plans/`. Code comments cite its sections.
+
 `tests/playwright/specs/agent-connect.spec.ts` connects the store with MONEI on the dev broker, then sets **Sell through AI agents** to Yes, No and Yes again. It checks the agent shop profile at each step. It needs the dev environment above, so it skips when `CI` is set.
 
 Set these variables in the shell that runs it. Do not write them to a file in the repository.
