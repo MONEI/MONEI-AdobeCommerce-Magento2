@@ -833,10 +833,41 @@ class PaymentProcessorAdditionalTest extends TestCase
                     };
                 }
             },
+            // As on a real stack: SKU-1 sold its last unit, so its index row is not salable and MSI's salable qty is 0.
+            'Magento\InventorySalesApi\Model\GetStockItemDataInterface' => new class {
+                public function execute(string $sku, int $stockId): ?array
+                {
+                    return $stockId !== 2 ? null : [
+                        'SKU-1' => ['quantity' => 1.0, 'is_salable' => false],
+                        'SKU-2' => ['quantity' => 6.0, 'is_salable' => true],
+                    ][$sku];
+                }
+            },
+            'Magento\InventoryReservations\Model\ResourceModel\GetReservationsQuantity' => new class {
+                public function execute(string $sku, int $stockId): float
+                {
+                    return $sku === 'SKU-1' ? -2.0 : -1.0;
+                }
+            },
+            'Magento\InventoryConfigurationApi\Api\GetStockItemConfigurationInterface' => new class {
+                public function execute(string $sku, int $stockId)
+                {
+                    return new class {
+                        public function isManageStock(): bool
+                        {
+                            return true;
+                        }
+                        public function getMinQty(): float
+                        {
+                            return 0.0;
+                        }
+                    };
+                }
+            },
             'Magento\InventorySalesApi\Api\GetProductSalableQtyInterface' => new class {
                 public function execute(string $sku, int $stockId): float
                 {
-                    return $stockId === 2 && $sku === 'SKU-1' ? -1.0 : 5.0;
+                    return $sku === 'SKU-1' ? 0.0 : 5.0;
                 }
             },
         ];

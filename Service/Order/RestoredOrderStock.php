@@ -40,7 +40,9 @@ class RestoredOrderStock
     private const SALES_EVENT_EXTENSION_FACTORY = 'Magento\InventorySalesApi\Api\Data\SalesEventExtensionFactory';
     private const ITEMS_TO_CANCEL = 'Magento\InventorySales\Model\GetItemsToCancelFromOrderItem';
     private const STOCK_BY_WEBSITE = 'Magento\InventorySalesApi\Model\StockByWebsiteIdResolverInterface';
-    private const SALABLE_QTY = 'Magento\InventorySalesApi\Api\GetProductSalableQtyInterface';
+    private const STOCK_ITEM_DATA = 'Magento\InventorySalesApi\Model\GetStockItemDataInterface';
+    private const RESERVATIONS_QTY = 'Magento\InventoryReservations\Model\ResourceModel\GetReservationsQuantity';
+    private const STOCK_ITEM_CONFIG = 'Magento\InventoryConfigurationApi\Api\GetStockItemConfigurationInterface';
 
     /**
      * @var ModuleManager
@@ -195,10 +197,17 @@ class RestoredOrderStock
         } catch (Throwable $e) {
             return [];
         }
-        $salableQty = $this->objectManager->get(self::SALABLE_QTY);
+        // Not GetProductSalableQtyInterface: it answers 0 while the async index marks the SKU not salable, which it
+        // does once the last unit sells. The reservations are read uncached: the frontend cache predates the placement.
+        $stockItemData = $this->objectManager->get(self::STOCK_ITEM_DATA);
+        $reservations = $this->objectManager->get(self::RESERVATIONS_QTY);
+        $stockItemConfig = $this->objectManager->get(self::STOCK_ITEM_CONFIG);
         foreach ($rows as $row) {
             try {
-                if ($salableQty->execute($row['sku'], $stockId) < 0) {
+                $data = $stockItemData->execute($row['sku'], $stockId);
+                $config = $stockItemConfig->execute($row['sku'], $stockId);
+                if ($data !== null && $config->isManageStock() && (float) $data['quantity']
+                    + $reservations->execute($row['sku'], $stockId) - $config->getMinQty() < 0) {
                     $oversold[] = $row['sku'];
                 }
             } catch (Throwable $e) {
