@@ -2468,6 +2468,10 @@ class AgentContractTest extends TestCase
                 ['fetch' => 'PENDING', 'order' => ['state' => 'processing']],
                 ['processing', false],
             ],
+            'processing and paid, a FAILED payment' => [
+                ['fetch' => 'FAILED', 'order' => ['state' => 'processing', 'base_total_paid' => 30.25]],
+                ['processing', false],
+            ],
         ];
     }
 
