@@ -257,6 +257,8 @@ class ConnectService
             // The deregistration needs the keys that the writes below clear.
             $advertised = $this->agentRegistration->disconnect($scope, $scopeId, $this->apiKeys($scope, $scopeId));
             $this->configWriter->save(AgentRegistration::TOGGLE_PATH, '0', $scope, $scopeId);
+            // The write skips the toggle's backend model: Connect scopes below that inherit the '0' deregister here.
+            $this->agentRegistration->saveToggle($scope, $scopeId);
         }
         foreach ($cleared as $mode) {
             foreach (self::FIELDS as $field) {

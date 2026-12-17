@@ -332,7 +332,7 @@ class AgentOrder
         if ($payment->isFailed() || $payment->isCanceled() || $payment->isExpired()) {
             if ($isClosed) {
                 // A close whose cancel found the order lock busy left the order open: the status handler cancels it.
-                return $state === Order::STATE_NEW && !self::isPaid($order);
+                return in_array($state, self::CANCELLABLE, true) && !self::isPaid($order);
             }
             // The mark first: a cancel with no mark reads as a merchant cancel to the next attempt.
             $this->close($row, self::refusal('unknown', $row['increment_id']));
@@ -1015,7 +1015,12 @@ class AgentOrder
                 $this->attempts->linkOrder($checkoutId, $row['attempt'], (int) $order->getEntityId());
                 $row['order_entity_id'] = (int) $order->getEntityId();
             }
-            if ($order->getState() !== Order::STATE_NEW) {
+            $state = $order->getState();
+            // A PENDING callback sets an unpaid order processing. With no payment ID the cron cannot check that
+            // payment, so it keeps the order.
+            $isOpen = $state === Order::STATE_NEW
+                || ($state === Order::STATE_PROCESSING && isset($row['result']['paymentId']) && !self::isPaid($order));
+            if (!$isOpen) {
                 continue;
             }
             if (isset($row['result']['paymentId']) && empty($row['result']['closed'])) {
@@ -1028,7 +1033,7 @@ class AgentOrder
             if (empty($row['result']['closed'])) {
                 $this->close($row, self::refusal('unknown', $row['increment_id']));
             }
-            $this->cancelOrder($row, $storeId, [Order::STATE_NEW]);
+            $this->cancelOrder($row, $storeId, [$state]);
         }
     }
 

@@ -157,7 +157,7 @@ AI shopping agents can buy from your store through MONEI. MONEI asks the store f
 
 The field shows only at a connected scope and only while MONEI offers AI agent checkout. When it is on, the field shows a link to the agent shop profile and the product feed URL.
 
-The setting registers the store with MONEI in the scope's current mode. In test mode, agents make test payments. When you change the mode, the module registers the store in the new mode. If you change the mode with `bin/magento config:set`, open the Payment Methods page once after it: this registers the new mode. **No** removes the registration. **Disconnect** removes it and sets the field to **No**. If the field shows **Reconnect with MONEI**, connect the scope again.
+The setting registers the store with MONEI in the scope's current mode. In test mode, agents make test payments. When you change the mode, the module registers the store in the new mode. If you change the mode with `bin/magento config:set`, open the Payment Methods page once after it: this registers the new mode. **No** removes the registration. **Disconnect** removes it and sets the field to **No**. A connected website or store view that inherits the field then also stops agent sales, and the module removes its registration. To sell there again, set the field to **Yes** at that scope. If the field shows **Reconnect with MONEI**, connect the scope again.
 
 ### Product feed
 

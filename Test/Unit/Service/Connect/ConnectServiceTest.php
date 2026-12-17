@@ -721,6 +721,31 @@ class ConnectServiceTest extends TestCase
     }
 
     /**
+     * Contract "Registration" rule 4. Bug: a Disconnect at the default scope turns agent sales off for a connected
+     * website that inherits the toggle, but MONEI keeps advertising that website's AgentShop, whose calls now fail.
+     */
+    public function testDisconnectDeregistersAConnectedChildThatInheritsTheToggle(): void
+    {
+        $this->config = [
+            'default/0/payment/monei/test_api_key' => 'mk_test_default',
+            'default/0/payment/monei/test_signing_secret' => 'mksec_test_default',
+            'default/0/payment/monei/agent_enabled' => '1',
+            'websites/2/payment/monei/test_api_key' => 'mk_test_site2',
+            'websites/2/payment/monei/test_signing_secret' => 'mksec_test_site2',
+        ];
+        $this->register('default', 0, 'test', '');
+        $this->register('websites', 2, 'test', '');
+
+        $this->service(new MemoryFlagStore())->disconnect('default', 0);
+
+        $this->assertSame(['mk_test_default', 'mk_test_site2'], $this->authorizations());
+        $this->assertSame(
+            ['{"installPrefix":"","enabled":false}', '{"installPrefix":"","enabled":false}'],
+            array_column($this->puts(), 'body')
+        );
+    }
+
+    /**
      * Bug: a dismissed invitation to connect comes back, or one admin's dismissal hides it from every admin.
      */
     public function testTheNoticeIsDismissedPerAdmin(): void

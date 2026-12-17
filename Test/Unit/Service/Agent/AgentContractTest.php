@@ -2134,18 +2134,31 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Bug: a close whose cancel found the order lock busy leaves the order `new`, and the payment's FAILED callback
-     * does not cancel it either, so the order holds its stock until the cleanup cron.
+     * Bug: a close whose cancel found the order lock busy leaves the order open (`new`, or `processing` after a
+     * PENDING callback), and the payment's FAILED callback does not cancel it either, so the order holds its stock.
+     *
+     * @dataProvider callbacksBeforeTheClose
      */
-    public function testAFailedCallbackCancelsTheOpenOrderOfAClosedAttempt(): void
+    public function testAFailedCallbackCancelsTheOpenOrderOfAClosedAttempt(array $before): void
     {
         $this->sellTheTShirt();
         $this->handler()->order($this->orderRequest(), 1, 'test', true);
+        foreach ($before as $status) {
+            $this->sendCallback('1234', ['status' => $status]);
+        }
         $this->attempts()->close('ucs_contract_test', 1);
 
         $this->sendCallback('1234', ['status' => 'FAILED']);
 
         $this->assertSame('canceled', $this->orderByRef('1234')->getState());
+    }
+
+    public function callbacksBeforeTheClose(): array
+    {
+        return [
+            'none' => [[]],
+            'a PENDING callback set processing' => [['PENDING']],
+        ];
     }
 
     /**
@@ -2411,11 +2424,12 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * 24 h after an AgentCheckout's last attempt, the cron cancels each order still `new`
-     * whose attempt is closed or can get no payment, and writes the close mark first. It keeps an order whose
-     * payment can still pay (open, paid, or a failed fetch), an order younger than 24 h, and an order that is no
-     * longer `new`. Bug: an abandoned order holds stock for ever, the cron cancels a buyer still on the 3DS page or
-     * an order paid while its callback is late, or its cancel reads as a merchant cancel.
+     * 24 h after an AgentCheckout's last attempt, the cron cancels each order still `new`, or `processing` and unpaid
+     * after a PENDING callback, whose attempt is closed or can get no payment, and writes the close mark first. It
+     * keeps an order whose payment can still pay (open, paid, or a failed fetch), an order younger than 24 h, and a
+     * `processing` order whose row has no payment ID. Bug: an abandoned order holds stock for ever, the cron cancels
+     * a buyer still on the 3DS page or an order paid while its callback is late, or its cancel reads as a merchant
+     * cancel.
      *
      * @dataProvider abandonedAttempts
      */
@@ -2444,6 +2458,14 @@ class AgentContractTest extends TestCase
             'an unconfirmed card PENDING, 1 h' => [['fetch' => 'PENDING', 'next' => 'CONFIRM', 'age' => 3600], ['new', false]],
             'a PENDING callback set processing' => [
                 ['state' => 'unknown', 'order' => ['state' => 'processing']],
+                ['processing', false],
+            ],
+            'processing after PENDING, then FAILED' => [
+                ['fetch' => 'FAILED', 'order' => ['state' => 'processing']],
+                ['canceled', true],
+            ],
+            'processing after PENDING, an open Bizum push' => [
+                ['fetch' => 'PENDING', 'order' => ['state' => 'processing']],
                 ['processing', false],
             ],
         ];
@@ -2656,6 +2678,23 @@ class AgentContractTest extends TestCase
             [503, 'no-store', '1'],
             [$answer['status'], $answer['headers']['Cache-Control'], $answer['headers']['Retry-After']]
         );
+    }
+
+    /**
+     * Contract "Product feed": a stale copy or 503, never an empty feed. Bug: an error that breaks every row (a tax
+     * or media config error) serves an empty feed and overwrites the last good stale copy.
+     */
+    public function testAFeedBuildWhereEveryRowFailsServesTheStaleCopy(): void
+    {
+        $this->stockTheFeed();
+        $first = $this->feed()->answer('GET', 1);
+        unset($this->cache['monei_agent_feed_1_test']);
+        foreach ([42, 61] as $id) {
+            $this->products[$id]['data']['manufacturer'] = '12';
+            $this->products[$id]['text'] = ['manufacturer' => new RuntimeException('No option.')];
+        }
+
+        $this->assertSame($first, $this->feed()->answer('GET', 1));
     }
 
     /**

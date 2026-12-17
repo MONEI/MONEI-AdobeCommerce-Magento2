@@ -26,6 +26,7 @@ use Magento\Store\Model\ScopeInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\MoneiPayment\Service\Logger;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -310,6 +311,7 @@ class AgentFeed
         sort($ids);
 
         $rows = [];
+        $failed = 0;
         foreach ($ids as $id) {
             try {
                 $found = $this->catalog->product((string) $id, $storeId);
@@ -320,10 +322,15 @@ class AgentFeed
                 // One broken product must not take the whole feed down.
                 $this->logger->error('[Agent] Feed row skipped', ['productId' => $id, 'error' => $e->getMessage()]);
                 $row = null;
+                $failed++;
             }
             if ($row !== null) {
                 $rows[] = $row + $seller + $market;
             }
+        }
+        if ($failed > count($rows)) {
+            // Most rows failing is a broken build, not broken products: keep the stale copy.
+            throw new RuntimeException($failed . ' feed rows failed');
         }
 
         return $rows;
