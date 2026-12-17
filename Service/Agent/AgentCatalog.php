@@ -164,7 +164,10 @@ class AgentCatalog
 
         $totals = $cart->isVirtual() ? $cart->getBillingAddress() : $cart->getShippingAddress();
         $shipping = $isShipped
-            ? self::cents((float) $totals->getBaseShippingAmount() - (float) $totals->getBaseShippingDiscountAmount())
+            ? self::cents(
+                (float) $totals->getBaseShippingAmount() - (float) $totals->getBaseShippingDiscountAmount()
+                + (float) $totals->getBaseShippingDiscountTaxCompensationAmount()
+            )
             : 0;
         $tax = self::cents((float) $totals->getBaseTaxAmount());
         $total = self::cents((float) $cart->getBaseGrandTotal());

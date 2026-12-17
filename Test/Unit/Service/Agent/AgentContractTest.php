@@ -548,6 +548,35 @@ class AgentContractTest extends TestCase
     }
 
     /**
+     * Contract quote rules 2–4, with a shipping rate that includes tax: a 10% cart rule on the 5.00 rate leaves 4.59
+     * with tax, so 3.79 net and 0.80 tax. Magento keeps the 0.07 above the 4.13 − 0.41 excluding-tax discount as the
+     * shipping discount tax compensation. Bug (dev stack, Task 14): the 0.07 went into the lines, so a 18.00 line
+     * showed 18.07 and the shipping 3.72.
+     */
+    public function testShippingTakesItsDiscountTaxCompensation(): void
+    {
+        $this->cart->figures[42] = ['name' => 'Cap', 'base_row_total' => 20.0, 'base_discount_amount' => 2.0];
+        $this->cart->setData('base_grand_total', 22.59);
+        $this->cart->shipping->addData([
+            'base_shipping_amount' => 4.13,
+            'base_shipping_discount_amount' => 0.41,
+            'base_shipping_discount_tax_compensation_amount' => 0.07,
+            'base_shipping_tax_amount' => 0.8,
+            'base_tax_amount' => 0.8,
+        ]);
+        $this->cart->shipping->rates = [['flat_rate:1', 'Flat rate', '', 4.13]];
+
+        $quote = $this->catalog()->calculate($this->quote(['selectedShipping' => 'flat_rate:1']), 1)['quote'];
+
+        $this->assertSame(
+            '{"lines":[{"id":"42","title":"Cap","quantity":2,"unitAmount":900,"amountTax":0,"amountTotal":1800}],'
+            . '"shippingOptions":[{"id":"flat_rate:1","title":"Flat rate","amount":379}],"totals":{"subtotal":1800,'
+            . '"tax":80,"shipping":379,"total":2259},"currency":"EUR","messages":[]}',
+            json_encode($quote)
+        );
+    }
+
+    /**
      * Contract quote rule 2: an option the agent has not selected is net of tax too, at the cart's addresses. Bug
      * (dev stack, Task 14): with shipping prices that include tax, catalog prices shown with tax and cart prices
      * shown without, Magento's tax helper skips the conversion, and the option shows the gross 500 while the same
