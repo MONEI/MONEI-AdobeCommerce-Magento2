@@ -115,7 +115,7 @@ class AgentContractTest extends TestCase
     private array $work = [];
 
     /**
-     * @var Throwable|null What the handler throws
+     * @var Throwable|null What the handler and the feed's product collection throw
      */
     private ?Throwable $failure = null;
 
@@ -398,6 +398,7 @@ class AgentContractTest extends TestCase
         );
         $this->db->rows['default/0/payment/monei/agent_enabled'] = $toggle;
         $this->db->rows['default/0/payment/monei/mode'] = $mode;
+        $this->cachedConfig['default/0/payment/monei/mode'] = $mode;
 
         $answer = $this->routes()->dispatch('POST', 'agent.quote', self::VECTOR, self::VECTOR_HEADER, 1);
 
@@ -425,7 +426,7 @@ class AgentContractTest extends TestCase
         array $state,
         string $toggle,
         string $mode,
-        string $paymentMode = '1'
+        ?string $paymentMode = null
     ): void {
         $code = 'monei_agent_registration_default_0_test';
         $this->flags->set($code, $state + $this->flags->get($code));
@@ -435,7 +436,7 @@ class AgentContractTest extends TestCase
         );
         $this->db->rows['default/0/payment/monei/agent_enabled'] = $toggle;
         $this->db->rows['default/0/payment/monei/mode'] = $mode;
-        $this->cachedConfig['default/0/payment/monei/mode'] = $paymentMode;
+        $this->cachedConfig['default/0/payment/monei/mode'] = $paymentMode ?? $mode;
         $routes = new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
@@ -716,8 +717,9 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Technical Details "Quote", `no_shipping`. Bug: a physical cart that cannot ship reaches checkout with no
-     * message, or the first quote (no address yet) or a virtual cart gets `no_shipping`.
+     * Contract "`agent.quote`" message codes, `no_shipping`. Bug: a physical cart that cannot ship reaches checkout
+     * with no message, a carrier that cannot ship is offered at 0, or the first quote (no address yet) or a virtual
+     * cart gets `no_shipping`.
      *
      * @dataProvider shippingCases
      */
@@ -2640,6 +2642,23 @@ class AgentContractTest extends TestCase
     }
 
     /**
+     * Contract "Product feed": a temporary failure is 503 with `no-store`. Bug: a database error during the build
+     * gives Magento's error page, which a CDN can keep.
+     */
+    public function testAFeedBuildThatFailsAnswers503(): void
+    {
+        $this->stockTheFeed();
+        $this->failure = new RuntimeException('MySQL server has gone away');
+
+        $answer = $this->feed()->answer('GET', 1);
+
+        $this->assertSame(
+            [503, 'no-store', '1'],
+            [$answer['status'], $answer['headers']['Cache-Control'], $answer['headers']['Retry-After']]
+        );
+    }
+
+    /**
      * Contract "Product feed": one product object per line. Bug: a name with invalid UTF-8 writes an empty line.
      */
     public function testANameWithInvalidUtf8StillGivesItsRow(): void
@@ -2691,6 +2710,7 @@ class AgentContractTest extends TestCase
         $this->flags->set($code, $state + $this->flags->get($code));
         $this->db->rows['default/0/payment/monei/agent_enabled'] = $toggle;
         $this->db->rows['default/0/payment/monei/mode'] = $mode;
+        $this->cachedConfig['default/0/payment/monei/mode'] = $mode;
 
         $answer = $this->feed()->answer('GET', 1);
 
@@ -2991,10 +3011,16 @@ class AgentContractTest extends TestCase
         $collection->method('setStoreId')->willReturnSelf();
         $collection->method('addWebsiteFilter')->willReturnSelf();
         $collection->method('addAttributeToFilter')->willReturnSelf();
-        $collection->method('getAllIds')->willReturnCallback(fn () => array_keys(array_filter(
-            $this->products,
-            fn (array $state): bool => in_array($state['type'] ?? 'simple', ['simple', 'virtual'], true)
-        )));
+        $collection->method('getAllIds')->willReturnCallback(function () {
+            if ($this->failure !== null) {
+                throw $this->failure;
+            }
+
+            return array_keys(array_filter(
+                $this->products,
+                fn (array $state): bool => in_array($state['type'] ?? 'simple', ['simple', 'virtual'], true)
+            ));
+        });
         $collectionFactory = $this->createMock(CollectionFactory::class);
         $collectionFactory->method('create')->willReturn($collection);
         $mediaConfig = $this->createMock(MediaConfig::class);
