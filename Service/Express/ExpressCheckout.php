@@ -626,6 +626,10 @@ class ExpressCheckout implements ExpressCheckoutInterface
 
         foreach ($shippingAddress->getGroupedAllShippingRates() as $rates) {
             foreach ($rates as $rate) {
+                // "Show Method if Not Applicable" adds an error rate with no price for a carrier that cannot ship.
+                if ($rate->getErrorMessage()) {
+                    continue;
+                }
                 $options[] = [
                     // The id must round-trip to setShippingMethod().
                     'id' => $rate->getCode(),

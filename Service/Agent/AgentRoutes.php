@@ -11,9 +11,8 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Service\Agent;
 
-use Magento\Framework\Exception\LocalizedException;
-use Magento\Store\Model\ScopeInterface;
-use RuntimeException;
+use Monei\MoneiPayment\Service\Logger;
+use Throwable;
 
 /**
  * Answers the signed `agent.quote` and `agent.order` routes with an HTTP status and a JSON body.
@@ -46,18 +45,26 @@ class AgentRoutes
     private AgentHandlerInterface $handler;
 
     /**
+     * @var Logger
+     */
+    private Logger $logger;
+
+    /**
      * @param AgentRegistration $registration
      * @param AgentSignature $signature
      * @param AgentHandlerInterface $handler
+     * @param Logger $logger
      */
     public function __construct(
         AgentRegistration $registration,
         AgentSignature $signature,
-        AgentHandlerInterface $handler
+        AgentHandlerInterface $handler,
+        Logger $logger
     ) {
         $this->registration = $registration;
         $this->signature = $signature;
         $this->handler = $handler;
+        $this->logger = $logger;
     }
 
     /**
@@ -83,10 +90,7 @@ class AgentRoutes
         if (!self::isValid($request)) {
             return self::answer(400, ['error' => 'request']);
         }
-        $mode = $this->registration->mode(ScopeInterface::SCOPE_STORES, $storeId);
-        // A failed deregister can leave a registration enabled: the committed toggle decides too.
-        $enabled = !empty($this->registration->registrationFor($storeId, $mode)['enabled'])
-            && $this->registration->isToggleOn(ScopeInterface::SCOPE_STORES, $storeId);
+        ['mode' => $mode, 'enabled' => $enabled] = $this->registration->selling($storeId);
         try {
             if ($type === self::ORDER) {
                 return self::answer(200, $this->handler->order($request, $storeId, $mode, $enabled));
@@ -98,7 +102,9 @@ class AgentRoutes
             return self::answer(200, $this->handler->quote($request, $storeId));
         } catch (NegativeAmount $e) {
             return self::answer(422, ['error' => 'amount']);
-        } catch (LocalizedException | RuntimeException $e) {
+        } catch (Throwable $e) {
+            $this->logger->error('[Agent] ' . $type . ' failed', ['error' => get_class($e) . ': ' . $e->getMessage()]);
+
             return self::answer(503, ['error' => 'unavailable']);
         }
     }
@@ -134,7 +140,7 @@ class AgentRoutes
     }
 
     /**
-     * Check the fields of a verified request (contract v1.2 "Quote and order fields")
+     * Check the fields of a verified request (contract "Quote and order fields")
      *
      * @param array $request
      * @return bool

@@ -8,6 +8,7 @@ use Magento\Framework\App\CacheInterface;
 use Magento\Framework\App\Config\ScopeConfigInterface;
 use Magento\Framework\App\ProductMetadataInterface;
 use Magento\Framework\App\ResourceConnection;
+use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\HTTP\Client\CurlFactory;
 use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Store\Model\Store;
@@ -103,7 +104,7 @@ trait RegistrationFakes
     protected bool $lockFree = true;
 
     /**
-     * Start with no flags, the test mode at the default scope and a MONEI that registers
+     * Start with no flags, the test mode at the default scope (committed and cached) and a MONEI that registers
      *
      * @return void
      */
@@ -113,6 +114,7 @@ trait RegistrationFakes
         $this->flags = new MemoryFlagStore();
         $this->db = new MemoryConfigAdapter();
         $this->db->rows['default/0/payment/monei/mode'] = '1';
+        $this->cachedConfig['default/0/payment/monei/mode'] = '1';
         $this->server = $this->monei(200);
     }
 
@@ -236,7 +238,9 @@ trait RegistrationFakes
             $websites[$websiteId] = $website;
         }
         $storeManager = $this->createMock(StoreManagerInterface::class);
-        $storeManager->method('getStore')->willReturnCallback(fn ($id) => $stores[(int) $id]);
+        $storeManager->method('getStore')->willReturnCallback(
+            fn ($id) => $stores[(int) $id] ?? throw new NoSuchEntityException(__('No such store.'))
+        );
         $storeManager->method('getWebsite')->willReturnCallback(fn ($id) => $websites[(int) $id]);
         $storeManager->method('getDefaultStoreView')->willReturn($stores[1]);
         $storeManager->method('getStores')->willReturn($stores);

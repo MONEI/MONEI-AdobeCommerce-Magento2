@@ -34,7 +34,7 @@ use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
  */
 class AgentCatalog
 {
-    /** v1.2 refuses these by name: the unit of their MONEI amounts is not settled */
+    /** The contract refuses these by name: the unit of their MONEI amounts is not settled */
     public const REFUSED_CURRENCIES = ['JPY', 'JOD'];
 
     /** The name of a quote address with none: the order takes the buyer's name */
@@ -415,12 +415,13 @@ class AgentCatalog
     }
 
     /**
-     * Convert a base-currency amount to cents, as PaymentAmountMatcher does
+     * Convert a base-currency amount to cents, as PaymentAmountMatcher does. The quote, the order and the feed all
+     * use it, so they agree to the cent.
      *
      * @param float $amount
      * @return int
      */
-    private static function cents(float $amount): int
+    public static function cents(float $amount): int
     {
         return (int) round($amount * 100);
     }
@@ -457,6 +458,10 @@ class AgentCatalog
         $options = [];
         foreach ($shippingAddress->getGroupedAllShippingRates() as $rates) {
             foreach ($rates as $rate) {
+                // "Show Method if Not Applicable" adds an error rate with no price for a carrier that cannot ship.
+                if ($rate->getErrorMessage()) {
+                    continue;
+                }
                 $title = trim((string) $rate->getCarrierTitle() . ' - ' . (string) $rate->getMethodTitle(), ' -');
                 $options[] = [
                     'id' => (string) $rate->getCode(),

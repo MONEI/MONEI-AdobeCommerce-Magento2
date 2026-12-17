@@ -36,7 +36,6 @@ class AgentAttempts
         'mode',
         'amount',
         'currency',
-        'method',
         'lines_fingerprint',
         'state',
         'started_at',
@@ -69,28 +68,6 @@ class AgentAttempts
             ->from($this->table())
             ->where('checkout_id = ?', $checkoutId)
             ->where('attempt = ?', $attempt);
-
-        return $this->normalise($connection->fetchRow($select));
-    }
-
-    /**
-     * Get the row with the highest attempt, or the highest attempt below $before
-     *
-     * @param string $checkoutId
-     * @param int|null $before
-     * @return array|null
-     */
-    public function latest(string $checkoutId, ?int $before = null): ?array
-    {
-        $connection = $this->connection();
-        $select = $connection->select()
-            ->from($this->table())
-            ->where('checkout_id = ?', $checkoutId)
-            ->order('attempt DESC')
-            ->limit(1);
-        if ($before !== null) {
-            $select->where('attempt < ?', $before);
-        }
 
         return $this->normalise($connection->fetchRow($select));
     }
@@ -151,7 +128,7 @@ class AgentAttempts
      *
      * @param string $checkoutId
      * @param int $attempt
-     * @param array $values increment_id, store_id, mode, amount, currency, method, lines_fingerprint, started_at
+     * @param array $values increment_id, store_id, mode, amount, currency, lines_fingerprint, started_at
      * @return bool True only for the request whose row the database kept.
      */
     public function reserve(string $checkoutId, int $attempt, array $values): bool
@@ -164,7 +141,6 @@ class AgentAttempts
             (string) $values['mode'],
             (int) $values['amount'],
             (string) $values['currency'],
-            (string) $values['method'],
             isset($values['lines_fingerprint']) ? (string) $values['lines_fingerprint'] : null,
             self::STATE_CREATING,
             (int) $values['started_at'],
@@ -196,26 +172,20 @@ class AgentAttempts
     }
 
     /**
-     * Set the state and replace the result, only while the row is in state $from
+     * Set the state and replace the result, only while the row is in state `creating`
      *
      * @param string $checkoutId
      * @param int $attempt
      * @param string $state
      * @param array $result
-     * @param string $from
      * @return bool True when the row changed.
      */
-    public function finish(
-        string $checkoutId,
-        int $attempt,
-        string $state,
-        array $result,
-        string $from = self::STATE_CREATING
-    ): bool {
+    public function finish(string $checkoutId, int $attempt, string $state, array $result): bool
+    {
         return $this->connection()->update(
             $this->table(),
             ['state' => $state, 'result' => json_encode($result)],
-            $this->key($checkoutId, $attempt) + ['state = ?' => $from]
+            $this->key($checkoutId, $attempt) + ['state = ?' => self::STATE_CREATING]
         ) > 0;
     }
 

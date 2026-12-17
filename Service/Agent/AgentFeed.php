@@ -25,9 +25,11 @@ use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Store\Model\ScopeInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
+use Monei\MoneiPayment\Service\Logger;
+use Throwable;
 
 /**
- * The public product feed of a store view (contract v1.2 "Product feed"): gzipped JSON Lines, one OpenAI product
+ * The public product feed of a store view (contract "Product feed"): gzipped JSON Lines, one OpenAI product
  * object per line, for each product that the quote sells.
  *
  * The built file is kept 60 s per store view and mode, and a stale copy 5 min for the requests that come while
@@ -107,6 +109,11 @@ class AgentFeed
     private GetPageByIdentifierInterface $pages;
 
     /**
+     * @var Logger
+     */
+    private Logger $logger;
+
+    /**
      * @param AgentRegistration $registration
      * @param AgentCatalog $catalog
      * @param CacheInterface $cache
@@ -119,6 +126,7 @@ class AgentFeed
      * @param AllowedCountries $allowedCountries
      * @param ScopeConfigInterface $scopeConfig
      * @param GetPageByIdentifierInterface $pages
+     * @param Logger $logger
      */
     public function __construct(
         AgentRegistration $registration,
@@ -132,7 +140,8 @@ class AgentFeed
         MediaConfig $mediaConfig,
         AllowedCountries $allowedCountries,
         ScopeConfigInterface $scopeConfig,
-        GetPageByIdentifierInterface $pages
+        GetPageByIdentifierInterface $pages,
+        Logger $logger
     ) {
         $this->registration = $registration;
         $this->catalog = $catalog;
@@ -146,6 +155,7 @@ class AgentFeed
         $this->allowedCountries = $allowedCountries;
         $this->scopeConfig = $scopeConfig;
         $this->pages = $pages;
+        $this->logger = $logger;
     }
 
     /**
@@ -175,10 +185,8 @@ class AgentFeed
      */
     private function get(int $storeId): array
     {
-        $mode = $this->registration->mode(ScopeInterface::SCOPE_STORES, $storeId);
-        $state = $this->registration->registrationFor($storeId, $mode);
-        // A failed deregister can leave a registration enabled: the committed toggle decides too.
-        if (empty($state['enabled']) || !$this->registration->isToggleOn(ScopeInterface::SCOPE_STORES, $storeId)) {
+        ['mode' => $mode, 'registration' => $state, 'enabled' => $enabled] = $this->registration->selling($storeId);
+        if (!$enabled) {
             return self::refusal(404, 'not_found');
         }
         $gzip = $this->file($storeId, $mode, 'https://' . $state['host'] . $state['installPrefix'] . '/');
@@ -203,7 +211,7 @@ class AgentFeed
      * @param int $storeId
      * @param string $mode
      * @param string $homeUrl The store view's base URL, as the AgentShop registered it
-     * @return string|null Null while another request builds it and no stale copy is left
+     * @return string|null Null while another request builds it, or the build failed, and no stale copy is left
      */
     private function file(int $storeId, string $mode, string $homeUrl): ?string
     {
@@ -213,9 +221,7 @@ class AgentFeed
             return $cached;
         }
         if (!$this->locks->lock($key, 0)) {
-            $stale = $this->cache->load($key . '_stale');
-
-            return is_string($stale) && $stale !== '' ? $stale : null;
+            return $this->stale($key);
         }
         try {
             $cached = $this->cache->load($key);
@@ -224,7 +230,13 @@ class AgentFeed
             }
             $lines = '';
             foreach ($this->rows($storeId, $homeUrl) as $row) {
-                $lines .= json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                $line = json_encode(
+                    $row,
+                    JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE
+                );
+                if ($line !== false) {
+                    $lines .= $line . "\n";
+                }
             }
             $gzip = (string) gzencode($lines);
             $tags = [AgentRegistration::FEED_CACHE_TAG];
@@ -232,9 +244,26 @@ class AgentFeed
             $this->cache->save($gzip, $key, $tags, self::FRESH);
 
             return $gzip;
+        } catch (Throwable $e) {
+            $this->logger->error('[Agent] Feed build failed', ['storeId' => $storeId, 'error' => $e->getMessage()]);
+
+            return $this->stale($key);
         } finally {
             $this->locks->unlock($key);
         }
+    }
+
+    /**
+     * Get the stale copy of a feed file
+     *
+     * @param string $key
+     * @return string|null
+     */
+    private function stale(string $key): ?string
+    {
+        $stale = $this->cache->load($key . '_stale');
+
+        return is_string($stale) && $stale !== '' ? $stale : null;
     }
 
     /**
@@ -282,11 +311,16 @@ class AgentFeed
 
         $rows = [];
         foreach ($ids as $id) {
-            $found = $this->catalog->product((string) $id, $storeId);
-            if ($found === null) {
-                continue;
+            try {
+                $found = $this->catalog->product((string) $id, $storeId);
+                $row = $found !== null
+                    ? $this->row($found['product'], $found['parent'], $storeId, $currency, $sellerName)
+                    : null;
+            } catch (Throwable $e) {
+                // One broken product must not take the whole feed down.
+                $this->logger->error('[Agent] Feed row skipped', ['productId' => $id, 'error' => $e->getMessage()]);
+                $row = null;
             }
-            $row = $this->row($found['product'], $found['parent'], $storeId, $currency, $sellerName);
             if ($row !== null) {
                 $rows[] = $row + $seller + $market;
             }

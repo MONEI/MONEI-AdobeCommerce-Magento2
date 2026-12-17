@@ -13,7 +13,7 @@ use Magento\Quote\Model\Quote\Address;
 class FakeAddress extends Address
 {
     /**
-     * The carrier rates: [code, carrier title, method title, base price]
+     * The carrier rates: [code, carrier title, method title, base price, error message (optional)]
      *
      * @var array<int, array{0: string, 1: string, 2: string, 3: float}>
      */
@@ -68,12 +68,13 @@ class FakeAddress extends Address
     public function getGroupedAllShippingRates()
     {
         $rates = [];
-        foreach ($this->rates as [$code, $carrierTitle, $methodTitle, $price]) {
+        foreach ($this->rates as $rate) {
             $rates[] = new DataObject([
-                'code' => $code,
-                'carrier_title' => $carrierTitle,
-                'method_title' => $methodTitle,
-                'price' => $price,
+                'code' => $rate[0],
+                'carrier_title' => $rate[1],
+                'method_title' => $rate[2],
+                'price' => $rate[3],
+                'error_message' => $rate[4] ?? null,
             ]);
         }
 

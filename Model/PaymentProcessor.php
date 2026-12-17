@@ -422,19 +422,8 @@ class PaymentProcessor implements PaymentProcessorInterface
             $payment->getStatus()
         ));
 
-        // Contract v1.2: only the verified callback settles an agent order, never the buyer's return.
         /** @var Order $order */
-        if ($source !== self::SOURCE_CALLBACK && $this->agentOrder->isAgentOrder($order)) {
-            $this->logger->info(sprintf(
-                '[Payment] Agent order %s left for its callback, payment %s, status: %s',
-                $incrementId,
-                $paymentId,
-                $payment->getStatus()
-            ));
-
-            return true;
-        }
-        if (!$this->agentOrder->onPayment($order, $payment)) {
+        if (!$this->agentOrder->onPayment($order, $payment, $source)) {
             return true;
         }
 

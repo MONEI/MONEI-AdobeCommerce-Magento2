@@ -19,7 +19,7 @@ use Monei\MoneiPayment\App\AgentFeedAction;
 use Monei\MoneiPayment\Service\Agent\AgentFeed as Feed;
 
 /**
- * Routes `{store view base URL}monei-agent-feed.jsonl.gz` (contract v1.2 "Product feed") to the feed action.
+ * Routes `{store view base URL}monei-agent-feed.jsonl.gz` (contract "Product feed") to the feed action.
  * The path info is the path after the store view's base URL, so `index.php/` and the store code are already off.
  */
 class AgentFeed implements RouterInterface

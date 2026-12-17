@@ -310,7 +310,7 @@ class ApiKeyTest extends TestCase
     }
 
     /**
-     * Contract test 18 (line 46). Bug: a manual key replacement or "Use Default" on a scoped key leaves MONEI
+     * Contract test 18 and "Registration" rule 6. Bug: a manual key replacement or "Use Default" on a scoped key leaves MONEI
      * signing with the old key; or the deregister runs before the commit, so a rolled-back save still sends it; or
      * `bin/magento config:set` (the row ID is set after beforeSave) skips it; or a child scope that overrides an
      * inherited scoped key retires the parent's registration and asks for a reconnect.

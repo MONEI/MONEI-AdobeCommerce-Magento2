@@ -461,7 +461,6 @@ trait OrderFakes
             'mode' => 'test',
             'amount' => '3025',
             'currency' => 'EUR',
-            'method' => 'monei_card',
             'lines_fingerprint' => str_repeat('a', 64),
             'state' => $state,
             'started_at' => (string) ($this->now - $age),

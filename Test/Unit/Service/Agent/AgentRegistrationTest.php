@@ -93,7 +93,7 @@ class AgentRegistrationTest extends TestCase
     }
 
     /**
-     * Contract lines 59 and 79. Bug: the prefix misses the subdirectory, `index.php` or the store code, or takes
+     * Contract "Registration" (installPrefix) and "Routes and signature rules" (Magento base URL). Bug: the prefix misses the subdirectory, `index.php` or the store code, or takes
      * the script name of a cron run (`/magento`), so MONEI calls a path the shop does not answer.
      *
      * @dataProvider storefronts
@@ -209,6 +209,84 @@ class AgentRegistrationTest extends TestCase
                 ['mk_live_w1', '{"installPrefix":"","enabled":false}'],
             ],
             array_map(fn (array $put): array => [$put['headers']['Authorization'], $put['body']], $this->puts())
+        );
+    }
+
+    /**
+     * Contract "Registration" rule 4. Bug: a toggle save at the default scope skips a website that is its own Connect
+     * scope and inherits the toggle, so MONEI keeps advertising a shop whose routes answer 404, or never lists it.
+     *
+     * @dataProvider inheritedToggles
+     */
+    public function testAToggleSaveReachesAConnectScopeBelowThatInheritsIt(
+        string $toggle,
+        bool $isRegistered,
+        string $body
+    ): void {
+        $this->connect('websites', 1, 'test', 'mk_test_w1', 'mksec_w1');
+        if ($isRegistered) {
+            $this->register('websites', 1, 'test', '');
+        }
+        $this->db->rows['default/0/' . self::TOGGLE] = $toggle;
+
+        $this->registration()->saveToggle('default', 0);
+
+        $this->assertSame(
+            [['mk_test_w1', $body]],
+            array_map(fn (array $put): array => [$put['headers']['Authorization'], $put['body']], $this->puts())
+        );
+    }
+
+    public function inheritedToggles(): array
+    {
+        return [
+            'off' => ['0', true, '{"installPrefix":"","enabled":false}'],
+            'on' => ['1', false, '{"installPrefix":"","enabled":true}'],
+        ];
+    }
+
+    /**
+     * Bug: a scope refused as a duplicate stays unregistered after the other scope turned agent sales off.
+     */
+    public function testAdminLoadRegistersADuplicateOnceTheOtherScopeIsOff(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_default', 'mksec_default');
+        $this->register('default', 0, 'test', '');
+        $this->connect('websites', 1, 'test', 'mk_test_w1', 'mksec_w1');
+        $this->db->rows['websites/1/' . self::TOGGLE] = '1';
+        $registration = $this->registration();
+        $registration->saveToggle('websites', 1);
+        $this->db->rows['default/0/' . self::TOGGLE] = '0';
+        $registration->saveToggle('default', 0);
+
+        $registration->reconcile();
+
+        $this->assertSame(
+            [['mk_test_default', '{"installPrefix":"","enabled":false}'], ['mk_test_w1', '{"installPrefix":"","enabled":true}']],
+            array_map(fn (array $put): array => [$put['headers']['Authorization'], $put['body']], $this->puts())
+        );
+    }
+
+    /**
+     * Bug: a pending registration of a store view that was deleted is retried, and logged, every 5 minutes for ever.
+     */
+    public function testARetryForADeletedStoreViewDropsItsPendingMark(): void
+    {
+        $this->db->rows['default/0/' . self::TOGGLE] = '1';
+        $this->flags->set('monei_agent_registration_stores_9_test', [
+            'scope' => 'stores',
+            'scopeId' => 9,
+            'mode' => 'test',
+            'pending' => true,
+            'httpStatus' => 0,
+        ]);
+        $registration = $this->registration();
+
+        $registration->retry();
+
+        $this->assertSame(
+            ['scope' => 'stores', 'scopeId' => 9, 'mode' => 'test'],
+            $registration->state('stores', 9, 'test')
         );
     }
 
@@ -405,7 +483,7 @@ class AgentRegistrationTest extends TestCase
     }
 
     /**
-     * Contract line 46. Bug: after a manual key replacement MONEI keeps signing with the old key, the shop keeps
+     * Contract "Registration" rule 6. Bug: after a manual key replacement MONEI keeps signing with the old key, the shop keeps
      * verifying with it, or no "Reconnect with MONEI" shows while agent sales are on.
      *
      * @dataProvider replacements

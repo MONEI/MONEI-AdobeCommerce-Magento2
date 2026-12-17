@@ -950,6 +950,42 @@ class PaymentProcessorAdditionalTest extends TestCase
     }
 
     /**
+     * Bug: without MSI, with "Set Items' Status to be In Stock When Order is Cancelled" off, the cancel returned no
+     * stock; a restore that deducts anyway counts the stock twice.
+     */
+    public function testARestoredOrderTakesNoLegacyStockThatTheCancelDidNotReturn(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(false);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+        $this->invoiceService->expects($this->once())->method('processInvoice');
+
+        $this->processSucceededPaymentForCancelledOrder();
+    }
+
+    /**
+     * Bug: without MSI, the restore deducts the configurable parent item too. The cancel returned stock for the child
+     * product only, so the parent product loses stock it never got back.
+     */
+    public function testARestoredOrderDeductsOnlyTheChildOfAConfigurableItem(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturnMap([[12, 1, 3.0], [11, 1, 3.0]]);
+
+        $this->processSucceededPaymentForCancelledOrder(true, true);
+
+        $this->assertSame([[12, -2.0, 1], [11, -1.0, 1]], $deducted);
+    }
+
+    /**
      * Bug: an inventory error (an MSI class that changed, a stock row lock) ends the callback with an error: the paid
      * order stays cancelled on every retry. The order is restored and invoiced, and the merchant is told to correct
      * the stock.
@@ -980,16 +1016,23 @@ class PaymentProcessorAdditionalTest extends TestCase
     /**
      * Process a SUCCEEDED payment of 30.00 EUR for order 000000001 (entity 42, website 1), cancelled with its two
      * items: 2 x SKU-1 (product 10) and 1 x SKU-2 (product 11). Unless cancelled by Magento, the order has only the
-     * canceled state: no item has a cancelled quantity.
+     * canceled state: no item has a cancelled quantity. With a configurable item, SKU-1 is a configurable parent
+     * item whose child item is product 12.
      *
      * @return string[] The comments added to the order
      */
-    private function processSucceededPaymentForCancelledOrder(bool $isCancelledByMagento = true): array
-    {
+    private function processSucceededPaymentForCancelledOrder(
+        bool $isCancelledByMagento = true,
+        bool $hasConfigurable = false
+    ): array {
         $state = Order::STATE_CANCELED;
         $comments = [];
         $items = [];
-        foreach ([[5, 10, 'SKU-1', 2.0], [6, 11, 'SKU-2', 1.0]] as [$itemId, $productId, $sku, $qty]) {
+        $lines = $hasConfigurable
+            ? [[5, 10, 'SKU-1', 2.0, 7], [7, 12, 'SKU-1', 2.0, null], [6, 11, 'SKU-2', 1.0, null]]
+            : [[5, 10, 'SKU-1', 2.0, null], [6, 11, 'SKU-2', 1.0, null]];
+        $byId = [];
+        foreach ($lines as [$itemId, $productId, $sku, $qty, $childId]) {
             $canceled = $isCancelledByMagento ? $qty : 0.0;
             $item = $this->createMock(\Magento\Sales\Model\Order\Item::class);
             $item->method('getId')->willReturn($itemId);
@@ -998,7 +1041,11 @@ class PaymentProcessorAdditionalTest extends TestCase
             $item->method('getQtyOrdered')->willReturn($qty);
             $item->method('getQtyShipped')->willReturn(0.0);
             $item->method('getQtyInvoiced')->willReturn(0.0);
-            $item->method('getChildrenItems')->willReturn([]);
+            $item->method('getChildrenItems')->willReturnCallback(
+                function () use (&$byId, $childId) {
+                    return $childId === null ? [] : [$byId[$childId]];
+                }
+            );
             $item->method('getQtyCanceled')->willReturnCallback(function () use (&$canceled) {
                 return $canceled;
             });
@@ -1007,6 +1054,7 @@ class PaymentProcessorAdditionalTest extends TestCase
                 return $item;
             });
             $items[] = $item;
+            $byId[$itemId] = $item;
         }
         $store = $this->createMock(\Magento\Store\Model\Store::class);
         $store->method('getWebsiteId')->willReturn(1);

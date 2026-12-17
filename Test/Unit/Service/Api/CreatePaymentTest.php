@@ -648,23 +648,6 @@ class CreatePaymentTest extends TestCase
     }
 
     /**
-     * Contract item 4. Bug: the Bizum push lacks the buyer's phone, or the payment can complete on another method.
-     */
-    public function testAnAgentBizumPaymentCarriesThePhone(): void
-    {
-        $this->captureCreateRequest();
-
-        $this->_createPaymentService->submitAgentPayment($this->agentPaymentData() + [
-            'allowed_payment_methods' => ['bizum'],
-            'payment_method' => ['bizum' => ['phone_number' => '+34611111111']],
-        ]);
-
-        $wire = self::wire($this->sentRequest);
-        $this->assertSame(['bizum' => ['phoneNumber' => '+34611111111']], $wire['paymentMethod']);
-        $this->assertSame(['bizum'], $wire['allowedPaymentMethods']);
-    }
-
-    /**
      * Contract "Payment callback rules": the order code maps a create error by its HTTP status and MONEI's error
      * body. Bug: the error handler turns the refusal into a message, so a final 400 looks like a lost response.
      */

@@ -244,12 +244,7 @@ class MoneiApiClientTest extends TestCase
             ->method('getVersion')
             ->willReturn('2.4.6');
 
-        // We need to use reflection to test the private method
-        $reflection = new \ReflectionClass($this->moneiApiClient);
-        $method = $reflection->getMethod('getUserAgent');
-        $method->setAccessible(true);
-
-        $userAgent = $method->invoke($this->moneiApiClient);
+        $userAgent = $this->moneiApiClient->getUserAgent();
 
         // Assert the format matches expected pattern
         $this->assertMatchesRegularExpression(
@@ -285,13 +280,7 @@ class MoneiApiClientTest extends TestCase
             ->method('getVersion')
             ->willReturn('2.4.6');
 
-        // Use reflection to access private getUserAgent method
-        $reflection = new \ReflectionClass($this->moneiApiClient);
-        $getUserAgentMethod = $reflection->getMethod('getUserAgent');
-        $getUserAgentMethod->setAccessible(true);
-
-        // Get user agent string
-        $userAgent = $getUserAgentMethod->invoke($this->moneiApiClient);
+        $userAgent = $this->moneiApiClient->getUserAgent();
 
         // Verify format for both SDK initialization methods
         $expectedPattern = '/^MONEI\/Magento2\/2\.2\.1 \(Magento v2\.4\.6; PHP v\d+\.\d+\.\d+/';

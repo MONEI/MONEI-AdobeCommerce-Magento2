@@ -103,7 +103,7 @@ class ExpressCheckoutTest extends TestCase
     /**
      * Build a quote whose shipping address offers the given rates.
      *
-     * @param array $rates      Each ['code' => string, 'price' => float]
+     * @param array $rates      Each ['code' => string, 'price' => float, 'error' => ?string]
      * @param float $grandTotal Base grand total the quote recollects to
      * @param bool  $isVirtual
      */
@@ -116,12 +116,13 @@ class ExpressCheckoutTest extends TestCase
             $rate = $this
                 ->getMockBuilder(Rate::class)
                 ->disableOriginalConstructor()
-                ->addMethods(['getCode', 'getCarrierTitle', 'getMethodTitle', 'getPrice'])
+                ->addMethods(['getCode', 'getCarrierTitle', 'getMethodTitle', 'getPrice', 'getErrorMessage'])
                 ->getMock();
             $rate->method('getCode')->willReturn($r['code']);
             $rate->method('getCarrierTitle')->willReturn('Carrier');
             $rate->method('getMethodTitle')->willReturn($r['code']);
             $rate->method('getPrice')->willReturn($r['price']);
+            $rate->method('getErrorMessage')->willReturn($r['error'] ?? null);
             $rateObjects[] = $rate;
         }
 
@@ -215,6 +216,28 @@ class ExpressCheckoutTest extends TestCase
 
         $this->assertSame('flatrate_flatrate', $result['shippingOptions'][0]['id']);
         $this->assertSame(500, $result['shippingOptions'][0]['amount']);
+    }
+
+    /**
+     * "Show Method if Not Applicable" adds an error rate with no price for a carrier
+     * that cannot ship to the address. Offered, it ships the order free on that carrier.
+     *
+     * @return void
+     */
+    public function testGetShippingOptionsSkipsACarrierErrorRate(): void
+    {
+        $quote = $this->makeQuote(
+            [
+                ['code' => 'flatrate_flatrate', 'price' => 5.0],
+                ['code' => 'ups_error', 'price' => 0.0, 'error' => 'This shipping method is not available.'],
+            ],
+            30.00
+        );
+        $this->_sessionMock->method('getQuote')->willReturn($quote);
+
+        $result = json_decode($this->_service->getShippingOptions(json_encode(['country' => 'ES'])), true);
+
+        $this->assertSame(['flatrate_flatrate'], array_column($result['shippingOptions'], 'id'));
     }
 
     /**

@@ -28,7 +28,6 @@ class MemoryAttemptAdapter extends Mysql
         'mode',
         'amount',
         'currency',
-        'method',
         'lines_fingerprint',
         'state',
         'started_at',
@@ -81,11 +80,6 @@ class MemoryAttemptAdapter extends Mysql
             public ?string $orderBy = null;
 
             /**
-             * @var int|null
-             */
-            public ?int $limitCount = null;
-
-            /**
              * @var string|null
              */
             public ?string $table = null;
@@ -126,19 +120,6 @@ class MemoryAttemptAdapter extends Mysql
             public function order($spec)
             {
                 $this->orderBy = $spec;
-
-                return $this;
-            }
-
-            /**
-             * @inheritdoc
-             */
-            public function limit($count = null, $offset = null)
-            {
-                if ($offset !== null) {
-                    throw new \LogicException('The fake has no offset.');
-                }
-                $this->limitCount = $count;
 
                 return $this;
             }
@@ -286,21 +267,18 @@ class MemoryAttemptAdapter extends Mysql
             fn (array $row): bool => $this->matches($row, $select->conditions)
         ));
         if ($select->orderBy !== null) {
-            if (!preg_match('/^(\w+) (ASC|DESC)$/', $select->orderBy, $match)) {
+            if (!preg_match('/^(\w+) ASC$/', $select->orderBy, $match)) {
                 throw new \LogicException('The fake cannot order by ' . $select->orderBy);
             }
             $this->checkColumn($match[1]);
             usort($rows, fn (array $a, array $b): int => $this->compare($a[$match[1]], $b[$match[1]]));
-            if ($match[2] === 'DESC') {
-                $rows = array_reverse($rows);
-            }
         }
 
-        return $select->limitCount === null ? $rows : array_slice($rows, 0, $select->limitCount);
+        return $rows;
     }
 
     /**
-     * Check a row against `column = ?`, `column < ?`, `column >= ?` and `column <= ?` conditions
+     * Check a row against `column = ?`, `column >= ?` and `column <= ?` conditions
      *
      * @param array<string, string|null> $row
      * @param array<int, array{0: string, 1: mixed}> $conditions
@@ -309,7 +287,7 @@ class MemoryAttemptAdapter extends Mysql
     private function matches(array $row, array $conditions): bool
     {
         foreach ($conditions as [$condition, $value]) {
-            if (!preg_match('/^(\w+) (=|<|>=|<=) \?$/', $condition, $match)) {
+            if (!preg_match('/^(\w+) (=|>=|<=) \?$/', $condition, $match)) {
                 throw new \LogicException('The fake cannot read the condition ' . $condition);
             }
             $this->checkColumn($match[1]);
@@ -320,7 +298,6 @@ class MemoryAttemptAdapter extends Mysql
             $order = $this->compare($stored, $this->stored($value));
             $isMatch = [
                 '=' => $order === 0,
-                '<' => $order < 0,
                 '>=' => $order >= 0,
                 '<=' => $order <= 0,
             ][$match[2]];

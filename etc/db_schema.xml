@@ -83,7 +83,6 @@
     <column xsi:type="varchar" name="mode" nullable="false" length="4" comment="Mode (test or live)" />
     <column xsi:type="bigint" name="amount" unsigned="true" nullable="false" identity="false" comment="Amount" />
     <column xsi:type="varchar" name="currency" nullable="false" length="3" comment="Currency" />
-    <column xsi:type="varchar" name="method" nullable="false" length="32" comment="Payment Method" />
     <column xsi:type="varchar" name="lines_fingerprint" nullable="true" length="64" comment="Lines Fingerprint" />
     <column xsi:type="varchar" name="state" nullable="false" length="16" comment="State" />
     <column xsi:type="int" name="started_at" unsigned="true" nullable="false" identity="false" comment="Started At" />

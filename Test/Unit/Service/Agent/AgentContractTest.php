@@ -47,6 +47,7 @@ use Magento\Tax\Model\TaxClass\Key as TaxClassKey;
 use Monei\MoneiPayment\Api\PaymentProcessorInterface;
 use Monei\MoneiPayment\App\AgentFeedAction;
 use Monei\MoneiPayment\Controller\Agent\Order;
+use Monei\MoneiPayment\Controller\Agent\Quote;
 use Monei\MoneiPayment\Controller\Router\AgentFeed as FeedRouter;
 use Monei\MoneiPayment\Cron\CleanUpAgentOrders;
 use Monei\MoneiPayment\Service\Agent\AgentCatalog;
@@ -59,6 +60,7 @@ use Monei\MoneiPayment\Service\Agent\NegativeAmount;
 use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
 use Monei\ApiException;
 use Monei\Model\Payment;
+use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\FakeOrder;
 use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\FakeQuote;
 use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\OrderFakes;
@@ -68,16 +70,15 @@ use RuntimeException;
 use Throwable;
 
 /**
- * The agent shop contract v1.2 (docs/plans/20261130-agent-shop-contract.md) on the signed routes, over a real
+ * The agent shop contract (docs/plans/20261130-agent-shop-contract.md) on the signed routes, over a real
  * AgentRegistration (RegistrationFakes) with a test registration for store view 1 at the default scope.
  *
  * The route tests use a recording handler: a refused call must reach it zero times. Every test names the
  * bug it catches. The quote tests run the real AgentCatalog over Magento's pricing faked (FakeQuote): they check only
- * how Magento's figures become the answer. Tax, cart rules, stock and shipping rates need a real Magento (Task 14).
+ * how Magento's figures become the answer. Tax, cart rules, stock and shipping rates need a real Magento.
  *
- * The order tests run the real AgentOrder, AgentAttempts, AgentCatalog and CreatePayment (OrderFakes). The plan's
- * "Attempt state × event table" names the cells (2.11, D6, ...). Each order answer is compared with its contract
- * literal from "Example answers" (test 27): only `orderRef`, `paymentId`, `orderUrl` and the shop `message` are the
+ * The order tests run the real AgentOrder, AgentAttempts, AgentCatalog and CreatePayment (OrderFakes). Each order
+ * answer is compared with its contract literal from "Example answers" (test 27): only `orderRef`, `paymentId`, `orderUrl` and the shop `message` are the
  * shop's own. The orders get increment IDs from 1234 up, as the literals use.
  */
 class AgentContractTest extends TestCase
@@ -268,7 +269,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract v1.2 field rules. Bug: a field that breaks the contract types reaches the quote or order work, or a
+     * Contract "Quote and order fields" rules. Bug: a field that breaks the contract types reaches the quote or order work, or a
      * null optional field is refused.
      *
      * @dataProvider requests
@@ -293,6 +294,16 @@ class AgentContractTest extends TestCase
             'agentCheckoutId over 128 characters' => [['agentCheckoutId' => 'ucs_' . str_repeat('a', 125)], 400],
             'two instruments' => [['bizumPhone' => '+34600000000'], 400],
             'no instrument' => [['sessionId' => null], 400],
+            'lowercase currency' => [['currency' => 'eur'], 400],
+            'lines not a list' => [['lines' => ['a' => ['id' => '42', 'quantity' => 1]]], 400],
+            'selectedShipping not a string' => [['selectedShipping' => 1], 400],
+            'an address field not a string' => [['shippingAddress' => ['postal_code' => 28013]], 400],
+            'negative attempt' => [['attempt' => -1], 400],
+            'negative expectedTotal' => [['expectedTotal' => -1], 400],
+            'no submitBefore' => [['submitBefore' => null], 400],
+            'sessionId without ucp_' => [['sessionId' => 'cs_contract_test'], 400],
+            'invalid buyer email' => [['buyer' => ['email' => 'guest', 'name' => 'Ana Guest']], 400],
+            'blank buyer name' => [['buyer' => ['email' => 'guest@example.com', 'name' => ' ']], 400],
             'null optional fields' => [[
                 'selectedShipping' => null,
                 'buyer' => ['email' => 'guest@example.com', 'name' => 'Ana Guest', 'phone' => null],
@@ -305,10 +316,44 @@ class AgentContractTest extends TestCase
      */
     public function testAGetAnswers405WithNoStore(): void
     {
+        $sent = $this->sendToController(Order::class, 'GET', '', false);
+
+        $this->assertSame(405, $sent['status']);
+        $this->assertSame('no-store', $sent['headers']['Cache-Control']);
+        $this->assertSame('POST', $sent['headers']['Allow']);
+        $this->assertSame('{"error":"method"}', $sent['body']);
+        $this->assertSame([], $this->work);
+    }
+
+    /**
+     * Bug: the controller reads another header than `MONEI-Signature`, a parsed body instead of the raw bytes, or
+     * another store view, so every signed call answers 401; or a proxy caches an answer.
+     */
+    public function testASignedPostReachesTheWorkWithNoStore(): void
+    {
+        $sent = $this->sendToController(Quote::class, 'POST', self::VECTOR, self::VECTOR_HEADER);
+
+        $this->assertSame([200, 'no-store'], [$sent['status'], $sent['headers']['Cache-Control']]);
+        $this->assertSame([['quote', 1]], array_map(fn (array $call): array => [$call[0], $call[2]], $this->work));
+    }
+
+    /**
+     * Run a signed route's controller for store view 1 over the recording handler
+     *
+     * @param string $class Order or Quote
+     * @param string $method
+     * @param string $body
+     * @param string|false $signature The MONEI-Signature header, or false when it is missing
+     * @return array{status: int, headers: array<string, string>, body: string} What the response sent
+     */
+    private function sendToController(string $class, string $method, string $body, $signature): array
+    {
         $request = $this->createMock(HttpRequest::class);
-        $request->method('getMethod')->willReturn('GET');
-        $request->method('getContent')->willReturn('');
-        $request->method('getHeader')->willReturn(false);
+        $request->method('getMethod')->willReturn($method);
+        $request->method('getContent')->willReturn($body);
+        $request->method('getHeader')->willReturnCallback(
+            fn ($name) => $name === 'MONEI-Signature' ? $signature : false
+        );
         $jsonFactory = $this->createMock(JsonFactory::class);
         $jsonFactory->method('create')->willReturnCallback(
             fn () => new Json($this->createMock(InlineInterface::class), new JsonSerializer())
@@ -317,7 +362,7 @@ class AgentContractTest extends TestCase
         $store->method('getId')->willReturn(1);
         $storeManager = $this->createMock(StoreManagerInterface::class);
         $storeManager->method('getStore')->willReturn($store);
-        $controller = new Order($this->routes(), $request, $jsonFactory, $storeManager);
+        $controller = new $class($this->routes(), $request, $jsonFactory, $storeManager);
 
         $sent = ['headers' => []];
         $response = $this->createMock(HttpInterface::class);
@@ -332,11 +377,7 @@ class AgentContractTest extends TestCase
         });
         $controller->execute()->renderResult($response);
 
-        $this->assertSame(405, $sent['status']);
-        $this->assertSame('no-store', $sent['headers']['Cache-Control']);
-        $this->assertSame('POST', $sent['headers']['Allow']);
-        $this->assertSame('{"error":"method"}', $sent['body']);
-        $this->assertSame([], $this->work);
+        return $sent;
     }
 
     /**
@@ -380,8 +421,12 @@ class AgentContractTest extends TestCase
      *
      * @dataProvider notSelling
      */
-    public function testAnOrderWhileNotSellingAnswersMode(array $state, string $toggle, string $mode): void
-    {
+    public function testAnOrderWhileNotSellingAnswersMode(
+        array $state,
+        string $toggle,
+        string $mode,
+        string $paymentMode = '1'
+    ): void {
         $code = 'monei_agent_registration_default_0_test';
         $this->flags->set($code, $state + $this->flags->get($code));
         $this->flags->set(
@@ -390,10 +435,12 @@ class AgentContractTest extends TestCase
         );
         $this->db->rows['default/0/payment/monei/agent_enabled'] = $toggle;
         $this->db->rows['default/0/payment/monei/mode'] = $mode;
+        $this->cachedConfig['default/0/payment/monei/mode'] = $paymentMode;
         $routes = new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
-            $this->handler()
+            $this->handler(),
+            $this->createMock(Logger::class)
         );
         $request = $this->order();
 
@@ -401,6 +448,8 @@ class AgentContractTest extends TestCase
 
         $this->assertSame(200, $answer['status']);
         $this->assertSame('{"error":"mode"}', json_encode($answer['body']));
+        $this->assertSame([0, 0], [$this->submits, count($this->creates)]);
+        $this->assertNull($this->attemptRow(1));
     }
 
     public function notSelling(): array
@@ -409,6 +458,8 @@ class AgentContractTest extends TestCase
             'deregistered' => [['enabled' => false], '1', '1'],
             'enabled registration, toggle off' => [[], '0', '1'],
             'store view in live mode' => [[], '1', '2'],
+            // The payment takes its key from the config cache, which reads env.php and config.php too.
+            'live mode locked in env.php over a test row' => [[], '1', '1', '2'],
         ];
     }
 
@@ -428,8 +479,8 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract "Non-200 answers": a temporary failure is 503, a negative quote amount 422. Bug: a lock wait that
-     * runs out gives a 500 page, or a negative quote reaches MONEI as a priced quote.
+     * Contract "Non-200 answers": a temporary failure is 503, a negative quote amount 422. Bug: a lock wait, a
+     * database error or a PHP error gives a 500 page, or a negative quote reaches MONEI as a priced quote.
      *
      * @dataProvider failures
      */
@@ -451,6 +502,7 @@ class AgentContractTest extends TestCase
                 ['status' => 503, 'body' => ['error' => 'unavailable']],
             ],
             'negative amount' => [new NegativeAmount('negative'), ['status' => 422, 'body' => ['error' => 'amount']]],
+            'a PHP error' => [new \TypeError('type'), ['status' => 503, 'body' => ['error' => 'unavailable']]],
         ];
     }
 
@@ -472,7 +524,8 @@ class AgentContractTest extends TestCase
         $routes = new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
-            $this->handler()
+            $this->handler(),
+            $this->createMock(Logger::class)
         );
 
         $answer = $routes->dispatch('POST', 'agent.quote', $this->body($request), $this->sign($request), 1);
@@ -550,7 +603,7 @@ class AgentContractTest extends TestCase
     /**
      * Contract quote rules 2–4, with a shipping rate that includes tax: a 10% cart rule on the 5.00 rate leaves 4.59
      * with tax, so 3.79 net and 0.80 tax. Magento keeps the 0.07 above the 4.13 − 0.41 excluding-tax discount as the
-     * shipping discount tax compensation. Bug (dev stack, Task 14): the 0.07 went into the lines, so a 18.00 line
+     * shipping discount tax compensation. Bug (dev stack): the 0.07 went into the lines, so a 18.00 line
      * showed 18.07 and the shipping 3.72.
      */
     public function testShippingTakesItsDiscountTaxCompensation(): void
@@ -578,7 +631,7 @@ class AgentContractTest extends TestCase
 
     /**
      * Contract quote rule 2: an option the agent has not selected is net of tax too, at the cart's addresses. Bug
-     * (dev stack, Task 14): with shipping prices that include tax, catalog prices shown with tax and cart prices
+     * (dev stack): with shipping prices that include tax, catalog prices shown with tax and cart prices
      * shown without, Magento's tax helper skips the conversion, and the option shows the gross 500 while the same
      * rate, once selected, charges 413 net.
      */
@@ -692,13 +745,21 @@ class AgentContractTest extends TestCase
                 [['id' => 'flatrate_flatrate', 'title' => 'Flat Rate - Fixed', 'amount' => 500]],
                 [['code' => 'no_shipping']],
             ],
+            // "Show Method if Not Applicable" adds an error rate with no price.
+            'a carrier that cannot ship to the address' => [
+                ['selectedShipping' => 'ups_error'],
+                false,
+                array_merge($flat, [['ups_error', 'UPS', '', 0.0, 'This shipping method is not available.']]),
+                [['id' => 'flatrate_flatrate', 'title' => 'Flat Rate - Fixed', 'amount' => 500]],
+                [['code' => 'no_shipping']],
+            ],
             'no country yet' => [['shippingAddress' => null], false, $flat, [], []],
             'a virtual cart' => [[], true, $flat, [], []],
         ];
     }
 
     /**
-     * Plan Task 10 smoke finding. A quote whose street address the order would refuse (for example a Spanish address
+     * Dev stack finding. A quote whose street address the order would refuse (for example a Spanish address
      * with no region) answers `no_shipping` with no options, so the agent fixes the address before the order. A
      * coarse locality with no street still gets its options. Bug: the agent learns of a bad address only at order
      * time, as `total_changed`; or every shipping estimate is refused.
@@ -758,7 +819,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 4 and 27 (success part), plan D12. A fresh attempt places a guest order on the instrument's
+     * Contract tests 4 and 27 (success part). A fresh attempt places a guest order on the instrument's
      * gateway under the reserved increment ID, creates one SALE payment for it, and answers the success shape with
      * `orderPaid: false` and the guest-form `orderUrl`. Bug: a guest needs an account, the callback ignores an order
      * on another gateway, MONEI's identity check fails on snake-cased metadata, the card token or the Bizum phone is
@@ -812,8 +873,8 @@ class AgentContractTest extends TestCase
         ] + $payload], $this->creates);
         $row = $this->attemptRow(1);
         $this->assertSame(
-            ['finished', self::PAYMENT_ID, (int) $order->getEntityId(), $method],
-            [$row['state'], $row['result']['paymentId'], $row['order_entity_id'], $row['method']]
+            ['finished', self::PAYMENT_ID, (int) $order->getEntityId()],
+            [$row['state'], $row['result']['paymentId'], $row['order_entity_id']]
         );
         $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $row['lines_fingerprint']);
         $this->assertSame(
@@ -843,10 +904,9 @@ class AgentContractTest extends TestCase
 
     /**
      * Contract tests 5 and 12. A repeated attempt answers the same payment and reference, and `orderPaid: true` once
-     * the callback paid the order. Bug: a retry creates a second payment or order, or a paid checkout never
-     * completes.
+     * the order is paid. Bug: a retry creates a second payment or order, or a paid checkout never completes.
      */
-    public function testARepeatedAttemptAnswersItsPaymentBeforeAndAfterTheCallbackPaysTheOrder(): void
+    public function testARepeatedAttemptAnswersItsPaymentBeforeAndAfterTheOrderIsPaid(): void
     {
         $this->sellTheTShirt();
         $handler = $this->handler();
@@ -863,7 +923,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 5, 11, 23 and 28 (replay part), plan P100. A stored payment is replayed before every refusal:
+     * Contract tests 5, 11, 23 and 28 (replay part). A stored payment is replayed before every refusal:
      * agent sales off, a shop mode switch, the gateway off, a passed `submitBefore`, and a stored JPY attempt. Bug:
      * a paid checkout never completes because the shop refuses its replay.
      *
@@ -901,7 +961,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan D16 (Woo `replay`): a request in another mode than its stored attempt answers `mode`. Bug: a live
+     * As Woo's `replay`: a request in another mode than its stored attempt answers `mode`. Bug: a live
      * request replays a test payment as if it paid.
      */
     public function testAReplayInAnotherModeThanItsAttemptAnswersMode(): void
@@ -914,7 +974,28 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 5, 6 and 11, plan P220. A `creating` row answers `in_flight` while its create can still run
+     * Bug: after a test-to-live switch, a live attempt 2 closes or cancels the test attempt 1 and starts a live
+     * payment for the same checkout.
+     */
+    public function testANewAttemptAfterAnAttemptOfAnotherModeAnswersMode(): void
+    {
+        $this->sellTheTShirt();
+        $earlier = $this->storeEarlier(['fetch' => 'PENDING']);
+
+        $answer = $this->handler()->order($this->orderRequest(['attempt' => 2, 'mode' => 'live']), 1, 'live', true);
+
+        $this->assertSame('{"error":"mode"}', self::encode($answer));
+        $this->assertSame([null, 'new', 0, 0], [
+            $this->attemptRow(2),
+            $earlier->getState(),
+            $this->submits,
+            count($this->creates),
+        ]);
+        $this->assertArrayNotHasKey('closed', $this->attemptRow(1)['result']);
+    }
+
+    /**
+     * Contract tests 5, 6 and 11. A `creating` row answers `in_flight` while its create can still run
      * (40 s), then `unknown`; neither places an order or creates. Bug: a slow create is answered as lost, or a
      * second payment starts.
      *
@@ -934,7 +1015,7 @@ class AgentContractTest extends TestCase
     {
         return [
             '39 s' => [39, '{"error":"in_flight","orderRef":"1234"}'],
-            '41 s' => [41, '{"error":"unknown","orderRef":"1234"}'],
+            '40 s' => [40, '{"error":"unknown","orderRef":"1234"}'],
         ];
     }
 
@@ -978,7 +1059,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 6, plan P226 and D4. Another request holds the checkout lock: once its row exists, this call
+     * Contract test 6. Another request holds the checkout lock: once its row exists, this call
      * answers `in_flight` and places nothing, whether its lock wait runs out or it gets the lock afterwards. Bug:
      * two requests of one attempt place two orders or send two creates, or a busy lock gives 503 while a create
      * runs.
@@ -1025,7 +1106,8 @@ class AgentContractTest extends TestCase
         $routes = new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
-            $this->handler()
+            $this->handler(),
+            $this->createMock(Logger::class)
         );
 
         $answer = $routes->dispatch('POST', 'agent.order', $this->body($request), $this->sign($request), 1);
@@ -1052,7 +1134,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 9, 22 and 26, plan table 2 (2.6, 2.8, 2.9, 2.11) and D15. While the latest earlier attempt can
+     * Contract tests 9, 22 and 26. While the latest earlier attempt can
      * still charge the buyer, or its order is under review, a new attempt answers `pending_processing` with that
      * attempt's `orderRef` and touches nothing. Bug: a second payment starts while the first can still charge the
      * buyer, or the module cancels an order the merchant holds for review.
@@ -1092,7 +1174,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 8 and 26, plan table 2 (2.11) and D1, D2, D27. After a closed earlier attempt, a new attempt
+     * Contract tests 8 and 26. After a closed earlier attempt, a new attempt
      * closes that attempt (mark first), cancels its open order, which frees its stock, and places a new order with a
      * new `orderRef` for the new lines and total. Bug: a new attempt reuses the failed payment or charges stale
      * lines, the old order keeps its stock, a FAILED callback's cancel reads as a merchant cancel, or the module tries
@@ -1153,7 +1235,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan D22: an attempt closed by time answers `unknown` with its `orderRef` on replay. Bug: the replay of a closed
+     * An attempt closed by time answers `unknown` with its `orderRef` on replay. Bug: the replay of a closed
      * row with no payment answers nothing MONEI can read.
      */
     public function testAnAttemptClosedByTimeReplaysUnknown(): void
@@ -1169,7 +1251,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 26 and "Closed attempt" (v1.2.1). Attempt 1 has a card PENDING payment with `nextAction` CONFIRM,
+     * Contract test 26 and "Closed attempt". Attempt 1 has a card PENDING payment with `nextAction` CONFIRM,
      * so attempt 2 closes attempt 1. Attempt 2 sends no create, gets `create_failed`, or has no known payment at the
      * 600 s cutoff. The payment of attempt 1 then moves to a challenge: attempt 3 answers `pending_processing` with
      * attempt 1's `orderRef`. When that payment fails, attempt 3 places a new order, and attempt 2's order does not
@@ -1228,7 +1310,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 26 and "Closed attempt" (v1.2.1): attempt 1 sends no create and attempt 2's create gets a
+     * Contract test 26 and "Closed attempt": attempt 1 sends no create and attempt 2's create gets a
      * duplicate refusal. No earlier attempt with a payment is left, and a skipped one is `blocked`: attempt 3 answers
      * `pending_processing` with the `blocked` attempt's `orderRef`. Bug: the shop starts a new payment while MONEI
      * holds a payment for attempt 2's order that the shop has no record of.
@@ -1253,7 +1335,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract "Closed attempt" and order rule 7 (v1.2.1): the resubmit of a `blocked` attempt retries its create only
+     * Contract "Closed attempt" and order rule 7: the resubmit of a `blocked` attempt retries its create only
      * when the earlier attempt that the walk selects is closed. Attempt 1's card PENDING payment with `nextAction`
      * CONFIRM lets attempt 2 start; attempt 2 gets a duplicate refusal; attempt 1's payment then moves to a challenge
      * or succeeds before its callback. The resubmit of attempt 2 answers `pending_processing` or `already_paid` with
@@ -1296,7 +1378,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 9 and 22, plan table 2 (2.4, 2.7). A paid earlier attempt answers `already_paid` with the paid
+     * Contract tests 9 and 22. A paid earlier attempt answers `already_paid` with the paid
      * `orderRef`, also when the merchant cancelled its order. Bug: an authorized or paid-out sale appears unpaid and
      * the buyer pays twice.
      *
@@ -1332,7 +1414,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 12 and 24, plan P127 and D6: an attempt closed with no payment, whose payment then succeeds
+     * Contract tests 12 and 24: an attempt closed with no payment, whose payment then succeeds
      * (the callback links it and pays the order), answers `already_paid` to the next attempt, and its replay
      * answers `orderPaid: true`. Bug: paid loses to closed, and a paid checkout fails or charges twice.
      */
@@ -1362,7 +1444,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 22, rule 2, plan D1. A merchant cancel of the latest earlier order, while its attempt is closed
+     * Contract test 22, rule 2. A merchant cancel of the latest earlier order, while its attempt is closed
      * but no payment failed, answers the `order_cancelled` literal, and the next new attempt gets it again. Bug: the
      * shop places a new order the merchant refused, or a 600 s close hides the merchant's cancel.
      *
@@ -1391,7 +1473,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract "Replay and orderPaid", plan table 3 (P129). A lower attempt with no row never creates: it answers
+     * Contract "Replay and orderPaid". A lower attempt with no row never creates: it answers
      * `pending_processing` with the highest `orderRef`, then `already_paid` once that order is paid. Bug: a late
      * duplicate of an old attempt starts a second payment.
      */
@@ -1433,10 +1515,10 @@ class AgentContractTest extends TestCase
         $answer = $this->handler()->order($this->orderRequest($change), 1, 'test', true);
 
         $this->assertSame($expected, self::encode($answer));
-        if ($expected !== self::UNPAID_1234) {
-            $this->assertNull($this->attemptRow(1));
-            $this->assertSame([0, 0], [$this->submits, count($this->creates)]);
-        }
+        $this->assertSame(
+            $expected === self::UNPAID_1234 ? [true, 1, 1] : [false, 0, 0],
+            [$this->attemptRow(1) !== null, $this->submits, count($this->creates)]
+        );
     }
 
     public function currencyAndGatewayRefusals(): array
@@ -1467,7 +1549,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 3, order rule 5, plan P205, P210 and P217. A request the shop cannot charge as accepted is
+     * Contract test 3, order rule 5. A request the shop cannot charge as accepted is
      * refused before any reservation, order or create. Bug: a payment starts at a wrong price, in a wrong currency,
      * for stock the shop cannot sell, with no shipping, for a negative cart, or to an address Magento refuses after
      * the payment exists.
@@ -1524,7 +1606,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 11, order rule 6, plan 2.16. Past `submitBefore` before the order is placed: `unknown` with the
+     * Contract test 11, order rule 6. Past `submitBefore` before the order is placed: `unknown` with the
      * reserved `orderRef`, no order, no create, the row closed, and its replay answers the same. Bug: a create after
      * MONEI's deadline starts a payment MONEI never looks up.
      */
@@ -1543,7 +1625,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan P222, P228 and 2.17. A failed submit is priced again: `out_of_stock` when the stock is gone, else
+     * A failed submit is priced again: `out_of_stock` when the stock is gone, else
      * `total_changed`, not 503. An order that submit() placed before it threw is cancelled. The row is closed with
      * that answer, its replay answers the same, and the next attempt places a new order. Bug: a sold-out line gives
      * 503 until checkout expiry, a placed order holds its stock, or a replay answers `in_flight` for ever.
@@ -1592,7 +1674,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan P227 and 2.18: anything that throws after the order is placed and before the create cancels the order and
+     * Anything that throws after the order is placed and before the create cancels the order and
      * closes the row with `unknown`. Bug: an order nobody pays holds its stock, or the replay answers `in_flight`.
      */
     public function testALinkFailureCancelsThePlacedOrder(): void
@@ -1616,7 +1698,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 3 and 11, plan P229 (2.19, 2.20): a placed order that charges another total, or a
+     * Contract tests 3 and 11: a placed order that charges another total, or a
      * `submitBefore` that passes while Magento places the order, cancels that order with no create; the next attempt
      * places a new order and does not get `order_cancelled`. Bug: the payment charges a total the buyer did not
      * accept, or starts after MONEI's deadline, or the module's own cancel reads as a merchant cancel.
@@ -1655,7 +1737,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 10 and 11, "Errors" (create error mapping), plan table 4. Bug: a possible Bizum push looks
+     * Contract tests 10 and 11, "Errors" (create error mapping). Bug: a possible Bizum push looks
      * failed, a create that never ran stalls the checkout, a duplicate refusal loses its `orderRef`, a final refusal
      * keeps the order's stock, or `create_failed` fails MONEI's schema (an integer code, a `paymentId`).
      *
@@ -1680,8 +1762,8 @@ class AgentContractTest extends TestCase
             $rowState,
             $row['state'] . (empty($row['result']['blocked']) ? '' : '+blocked') . (empty($row['result']['closed']) ? '' : '+closed')
         );
-        if ($rowState === 'unknown') {
-            // A lost create response: the replay gives the `orderRef` with no second create.
+        if (in_array($rowState, ['unknown', 'finished+closed'], true)) {
+            // A lost create response or a final refusal: the replay gives the same answer with no second create.
             $this->assertSame($expected, self::encode($handler->order($this->orderRequest(), 1, 'test', true)));
             $this->assertSame(1, count($this->creates));
         }
@@ -1692,7 +1774,9 @@ class AgentContractTest extends TestCase
         $unknown = '{"error":"unknown","orderRef":"1234"}';
         $moneiBody = '{"status":"BadRequestError","statusCode":400,"message":"Invalid option: expected one of '
             . '\"EUR\"|\"USD\"|\"GBP\"|\"JPY\"|\"CHF\"|\"SEK\"|\"DKK\"|\"PLN\"|\"JOD\" at \"body.currency\"",'
-            . '"requestId":"03cc62dd-afdc-492b-a390-3dd0fe6d9ef5","requestTime":"2026-12-16T15:57:51Z","details":{}}';
+            . '"requestId":"03cc62dd-afdc-492b-a390-3dd0fe6d9ef5","requestTime":"2026-12-16T15:57:51Z","details":{"errors":[],'
+            . '"properties":{"body":{"errors":[],"properties":{"currency":{"errors":["Invalid option: expected one of '
+            . '\"EUR\"|\"USD\"|\"GBP\"|\"JPY\"|\"CHF\"|\"SEK\"|\"DKK\"|\"PLN\"|\"JOD\""]}}}}}}';
         $duplicate = fn (string $message) => new ApiException(
             '[400] Bad Request',
             400,
@@ -1763,7 +1847,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan P243: a busy order lock (the payment's own callback holds it) skips the order write, and the answer is
+     * A busy order lock (the payment's own callback holds it) skips the order write, and the answer is
      * still the payment, stored on the row. Bug: a fast callback turns a created payment into a 503 or a second
      * create.
      */
@@ -1782,7 +1866,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan D6 and D7. The row changed while the create ran: the callback linked the payment first, or a next attempt
+     * The row changed while the create ran: the callback linked the payment first, or a next attempt
      * closed the row at 600 s. The create's payment is linked when the row has none, a close mark stays, and the
      * answer is the row's success shape. Bug: a created payment is answered as lost, a closed row loses its mark, or
      * a payment that can charge the buyer is never recorded.
@@ -1821,7 +1905,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan D28: a busy order lock on the `create_failed` cancel keeps the answer and the close mark; the next attempt
+     * A busy order lock on the `create_failed` cancel keeps the answer and the close mark; the next attempt
      * cancels that order and places a new one. Bug: the order holds its stock for ever, or its later cancel reads as
      * a merchant cancel.
      */
@@ -1846,7 +1930,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 9, 22, 26 and 28, plan D4 and D24: a resubmit of a `blocked` attempt retries the create on the
+     * Contract tests 9, 22, 26 and 28: a resubmit of a `blocked` attempt retries the create on the
      * same order, and only after the same checks as a new attempt. Bug: a second order for one attempt, two payments
      * in one AgentCheckout (a retry after a later attempt exists), a create after MONEI's deadline, or a retry for an
      * order the merchant cancelled or holds, or in JPY.
@@ -1897,7 +1981,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 26, plan D3: a `blocked` retry whose create ends `unknown` stays `blocked`, so the next attempt
+     * Contract test 26: a `blocked` retry whose create ends `unknown` stays `blocked`, so the next attempt
      * still answers `pending_processing` past 600 s. Bug: the row closes by time while MONEI holds a payment that can
      * charge the buyer.
      */
@@ -1917,7 +2001,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan D25: `create_failed` on a `blocked` retry closes the attempt; `closed` wins over `blocked`, and the next
+     * `create_failed` on a `blocked` retry closes the attempt; `closed` wins over `blocked`, and the next
      * attempt places a new order. Bug: a final refusal blocks the checkout until it expires.
      */
     public function testACreateFailedBlockedRetryLetsTheNextAttemptCreate(): void
@@ -1955,7 +2039,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 5 and 11, plan table 5 (link). A create whose answer was lost leaves the attempt `unknown`; its
+     * Contract tests 5 and 11. A create whose answer was lost leaves the attempt `unknown`; its
      * callback links the payment and pays the order, and the replay then answers that payment. Bug: a lost create
      * answer leaves a paid checkout `unknown` until it expires.
      */
@@ -1975,7 +2059,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan table 5 (checks first) and D19. Only the attempt's own payment changes the order: the same
+     * Contract "Payment callback rules". Only the attempt's own payment changes the order: the same
      * `agentCheckoutId`, the attempt as a number or a numeric string, the same mode, and the attempt's amount for a
      * link. The signed path gives the metadata as an object. Bug: another payment for the same increment ID (the
      * cause of a duplicate refusal) cancels or settles the order, or a real callback is ignored.
@@ -2018,7 +2102,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 8, 13 and 22, plan D1. A FAILED callback closes the attempt before its order is cancelled, so
+     * Contract tests 8, 13 and 22. A FAILED callback closes the attempt before its order is cancelled, so
      * the next attempt places a new order, not `order_cancelled`. Late FAILED and CANCELED callbacks of that attempt
      * leave the next attempt's paid order paid by its own payment. Bug: a decline reads as a merchant cancel and the
      * checkout fails, or a late failure overwrites a successful sale.
@@ -2048,7 +2132,22 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan P131 (double success). Attempt 1 (an unconfirmed card PENDING) is closed and its order cancelled; attempt
+     * Bug: a close whose cancel found the order lock busy leaves the order `new`, and the payment's FAILED callback
+     * does not cancel it either, so the order holds its stock until the cleanup cron.
+     */
+    public function testAFailedCallbackCancelsTheOpenOrderOfAClosedAttempt(): void
+    {
+        $this->sellTheTShirt();
+        $this->handler()->order($this->orderRequest(), 1, 'test', true);
+        $this->attempts()->close('ucs_contract_test', 1);
+
+        $this->sendCallback('1234', ['status' => 'FAILED']);
+
+        $this->assertSame('canceled', $this->orderByRef('1234')->getState());
+    }
+
+    /**
+     * A double success. Attempt 1 (an unconfirmed card PENDING) is closed and its order cancelled; attempt
      * 2 pays; then attempt 1's payment succeeds. Its order stays cancelled, not restored or invoiced, with a note to
      * refund it. Bug: two paid orders for one checkout, or a silent no-op that hides the buyer's second charge.
      */
@@ -2075,7 +2174,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 17 and 24, plan D8. A matching SUCCEEDED restores and pays a cancelled agent order, found by
+     * Contract tests 17 and 24. A matching SUCCEEDED restores and pays a cancelled agent order, found by
      * the callback's order and reloaded under its lock: cancelled by a FAILED of the same increment ID, or by the
      * merchant, which gets a note. Bug: the buyer's money is taken and the order stays cancelled.
      *
@@ -2108,7 +2207,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 24 and 25 (callback part), plan D6. Attempt 1 is closed by time with no payment, and attempt 2
+     * Contract tests 24 and 25 (callback part). Attempt 1 is closed by time with no payment, and attempt 2
      * has its own payment on order 1235. Attempt 1's late SUCCEEDED links to its closed row, restores and pays
      * order 1234, and does not pay order 1235. The replays answer `orderPaid` per order. Bug: an earlier payment is
      * lost because its row is closed, or it pays the later order.
@@ -2139,7 +2238,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 24 and "Payment callback rules", plan table 5. A SUCCEEDED pays only when its amount and currency
+     * Contract test 24 and "Payment callback rules". A SUCCEEDED pays only when its amount and currency
      * equal the attempt's and the live order's, and the attempt's lines fingerprint equals the live order's. Else
      * an open order goes on hold, a cancelled one stays cancelled, each with a note, and the replay answers
      * `orderPaid: false`. Two shipping options at one price differ. Bug: the shop ships goods the buyer did not pay
@@ -2202,7 +2301,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan D9, D10 and D11. A held order stays held on SUCCEEDED, with a note and no invoice, and a complete order
+     * A held order stays held on SUCCEEDED, with a note and no invoice, and a complete order
      * stays complete. An AUTHORIZED puts an open order on hold (a SALE never authorizes). A PENDING leaves a
      * cancelled order cancelled and sends no email. Bug: Magento's handlers take a held order off hold unpaid, move
      * a shipped order back to processing, leave an authorized sale looking pending, or reopen a cancelled order and
@@ -2220,14 +2319,13 @@ class AgentContractTest extends TestCase
         $handler = $this->handler();
         $handler->order($this->orderRequest(), 1, 'test', true);
         $setup($this, $handler);
+        $before = count($this->orderByRef('1234')->comments);
 
         $this->sendCallback('1234', ['status' => $status]);
 
         $order = $this->orderByRef('1234');
         $this->assertSame([$state, null, []], [$order->getState(), $order->getData('fake_invoices'), $this->orderEmails]);
-        if ($note !== null) {
-            $this->assertContains($note, $order->comments);
-        }
+        $this->assertSame($note === null ? [] : [$note], array_slice($order->comments, $before));
     }
 
     public function statusesTheAgentRulesStop(): array
@@ -2311,7 +2409,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan P137 and table 6, D5. 24 h after an AgentCheckout's last attempt, the cron cancels each order still `new`
+     * 24 h after an AgentCheckout's last attempt, the cron cancels each order still `new`
      * whose attempt is closed or can get no payment, and writes the close mark first. It keeps an order whose
      * payment can still pay (open, paid, or a failed fetch), an order younger than 24 h, and an order that is no
      * longer `new`. Bug: an abandoned order holds stock for ever, the cron cancels a buyer still on the 3DS page or
@@ -2350,7 +2448,7 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Plan P136, D18 and table 6. The cron links an order placed before the process died (no `order_entity_id`)
+     * The cron links an order placed before the process died (no `order_entity_id`)
      * and cancels it. It skips an AgentCheckout whose order call holds the checkout lock, and one whose latest
      * attempt is younger than 24 h. Bug: an unlinked order holds stock for ever, or the cron cancels while a
      * submit decides on the same checkout.
@@ -2534,7 +2632,24 @@ class AgentContractTest extends TestCase
             'no image' => [fn (self $test) => $test->products[42]['image'] = 'no_selection', [61]],
             'no URL' => [fn (self $test) => $test->products[42]['url'] = '', [61]],
             'a base currency the quote refuses' => [fn (self $test) => $test->baseCurrency = 'JPY', []],
+            'a product whose row throws' => [
+                fn (self $test) => $test->products[42]['text'] = ['manufacturer' => new RuntimeException('No option.')],
+                [61],
+            ],
         ];
+    }
+
+    /**
+     * Contract "Product feed": one product object per line. Bug: a name with invalid UTF-8 writes an empty line.
+     */
+    public function testANameWithInvalidUtf8StillGivesItsRow(): void
+    {
+        $this->stockTheFeed();
+        $this->products[42]['name'] = "Organic cotton T-shirt \xB1";
+
+        $rows = self::feedRows($this->feed()->answer('GET', 1));
+
+        $this->assertSame("Organic cotton T-shirt \u{FFFD}", $rows['42']['title']);
     }
 
     /**
@@ -2741,7 +2856,8 @@ class AgentContractTest extends TestCase
         return new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
-            $handler
+            $handler,
+            $this->createMock(Logger::class)
         );
     }
 
@@ -2823,7 +2939,14 @@ class AgentContractTest extends TestCase
             );
             $product->method('isSalable')->willReturn($state['salable'] ?? true);
             $product->method('getData')->willReturnCallback(fn ($key = '') => $state['data'][$key] ?? null);
-            $product->method('getAttributeText')->willReturnCallback(fn ($code) => $state['text'][$code] ?? false);
+            $product->method('getAttributeText')->willReturnCallback(function ($code) use ($state) {
+                $text = $state['text'][$code] ?? false;
+                if ($text instanceof Throwable) {
+                    throw $text;
+                }
+
+                return $text;
+            });
 
             return $product;
         });
@@ -2909,7 +3032,8 @@ class AgentContractTest extends TestCase
             $mediaConfig,
             $allowedCountries,
             $scopeConfig,
-            $pages
+            $pages,
+            $this->createMock(Logger::class)
         );
     }
 

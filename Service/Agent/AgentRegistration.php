@@ -166,17 +166,17 @@ class AgentRegistration
     public function markPending(string $scope, int $scopeId): void
     {
         $enabled = $this->isToggleOn($scope, $scopeId);
-        $current = $this->mode($scope, $scopeId);
-        foreach (self::MODES as $mode) {
-            $state = $this->state($scope, $scopeId, $mode);
-            if ($enabled ? $mode === $current : $this->mayBeRegistered($state)) {
-                $this->save($scope, $scopeId, $mode, ['pending' => $enabled, 'httpStatus' => 0] + $state);
+        foreach ($this->toggleTargets($scope, $scopeId) as [$targetScope, $targetId, $mode]) {
+            $state = $this->state($targetScope, $targetId, $mode);
+            if ($enabled || $this->mayBeRegistered($state)) {
+                $this->save($targetScope, $targetId, $mode, ['pending' => $enabled, 'httpStatus' => 0] + $state);
             }
         }
     }
 
     /**
-     * Apply the committed toggle of a scope: on registers its current mode, off deregisters every mode
+     * Apply the committed toggle of a scope and of each Connect scope below it that inherits it: on registers the
+     * current mode, off deregisters every mode
      *
      * @param string $scope
      * @param int $scopeId
@@ -185,20 +185,55 @@ class AgentRegistration
     public function saveToggle(string $scope, int $scopeId): void
     {
         $enabled = $this->isToggleOn($scope, $scopeId);
-        $current = $this->mode($scope, $scopeId);
         if (!$enabled) {
             $this->cache->clean([self::FEED_CACHE_TAG]);
         }
+        $targets = $this->toggleTargets($scope, $scopeId);
         if ($enabled && !$this->isAvailable()) {
             // The mark of markPending() would let a retry register anyway.
-            $this->clearPending($scope, $scopeId, $current, $this->state($scope, $scopeId, $current));
+            foreach ($targets as [$targetScope, $targetId, $mode]) {
+                $this->clearPending($targetScope, $targetId, $mode, $this->state($targetScope, $targetId, $mode));
+            }
             return;
         }
-        foreach (self::MODES as $mode) {
-            if (!$enabled || $mode === $current) {
-                $this->sync($scope, $scopeId, $mode, true, null);
+        foreach ($targets as [$targetScope, $targetId, $mode]) {
+            $this->sync($targetScope, $targetId, $mode, true, null);
+        }
+    }
+
+    /**
+     * Get the registrations that a toggle save at a scope changes, as [scope, scope id, mode]
+     *
+     * Toggle on: the current mode of the scope, and of each Connect scope below it with the same toggle value.
+     * Toggle off: every mode of those scopes.
+     *
+     * @param string $scope
+     * @param int $scopeId
+     * @return array<int, array{0: string, 1: int, 2: string}>
+     */
+    private function toggleTargets(string $scope, int $scopeId): array
+    {
+        $enabled = $this->isToggleOn($scope, $scopeId);
+        $targets = [];
+        foreach ($this->scopesWithin($scope, $scopeId) as [$childScope, $childId]) {
+            $isSaved = $childScope === $scope && $childId === $scopeId;
+            if (!$isSaved && $this->isToggleOn($childScope, $childId) !== $enabled) {
+                continue;
+            }
+            $current = $this->mode($childScope, $childId);
+            foreach (self::MODES as $mode) {
+                if (!$enabled) {
+                    if ($isSaved || $this->mayBeRegistered($this->state($childScope, $childId, $mode))) {
+                        $targets[] = [$childScope, $childId, $mode];
+                    }
+                } elseif ($mode === $current && ($isSaved || $this->isConnectScope($childScope, $childId, $mode))) {
+                    // A scope below with no key of its own would only get a "Reconnect with MONEI" prompt.
+                    $targets[] = [$childScope, $childId, $mode];
+                }
             }
         }
+
+        return $targets;
     }
 
     /**
@@ -304,7 +339,7 @@ class AgentRegistration
             foreach (self::MODES as $mode) {
                 $state = $this->state($scope, $scopeId, $mode);
                 if ($enabled && $mode === $current && $this->isConnectScope($scope, $scopeId, $mode)
-                    && $this->isOutdated($scope, $scopeId, $state)) {
+                    && $this->isOutdated($scope, $scopeId, $mode, $state)) {
                     $this->sync($scope, $scopeId, $mode, true, null);
                 } elseif (!$enabled && !empty($state['enabled']) && !isset($state['httpStatus'])) {
                     $this->sync($scope, $scopeId, $mode, false, null);
@@ -352,6 +387,28 @@ class AgentRegistration
         }
 
         return $found;
+    }
+
+    /**
+     * Get the mode of a store view, the registration it answers for in that mode, and whether it sells through
+     * agents now
+     *
+     * @param int $storeId
+     * @return array{mode: string, registration: array|null, enabled: bool}
+     */
+    public function selling(int $storeId): array
+    {
+        $mode = $this->mode(ScopeInterface::SCOPE_STORES, $storeId);
+        $registration = $this->registrationFor($storeId, $mode);
+        // A failed deregister can leave a registration enabled: the committed toggle decides too. The payment takes
+        // its key from the config cache, so a mode locked in env.php or config.php that differs from the committed
+        // row would charge in the other mode.
+        $paymentMode = $this->scopeConfig->getValue('payment/monei/mode', ScopeInterface::SCOPE_STORE, $storeId);
+        $enabled = !empty($registration['enabled'])
+            && $this->isToggleOn(ScopeInterface::SCOPE_STORES, $storeId)
+            && self::modeName($paymentMode) === $mode;
+
+        return ['mode' => $mode, 'registration' => $registration, 'enabled' => $enabled];
     }
 
     /**
@@ -423,6 +480,8 @@ class AgentRegistration
             $this->logger->warning(
                 '[Agent] Registration skipped: the scope has no store view (' . $scope . '/' . $scopeId . ')'
             );
+            // Else the cron retry logs this again every 5 minutes.
+            $this->clearPending($scope, $scopeId, $mode, $state);
             return;
         }
         if ($enabled) {
@@ -665,22 +724,27 @@ class AgentRegistration
 
     /**
      * Check whether a registration needs a register on admin load: never sent, deregistered while the toggle is
-     * on, or registered for another storefront URL. A failed one waits for retry() or the next toggle save.
+     * on, refused as a duplicate of a registration that is gone, or registered for another storefront URL. A failed
+     * one waits for retry() or the next toggle save.
      *
      * @param string $scope
      * @param int $scopeId
+     * @param string $mode
      * @param array $state
      * @return bool
      */
-    private function isOutdated(string $scope, int $scopeId, array $state): bool
+    private function isOutdated(string $scope, int $scopeId, string $mode, array $state): bool
     {
-        if (isset($state['httpStatus']) || isset($state['duplicateOf'])) {
+        if (isset($state['httpStatus'])) {
             return false;
+        }
+        $target = $this->target($scope, $scopeId);
+        if (isset($state['duplicateOf'])) {
+            return $target !== null && $this->duplicateOf($scope, $scopeId, $mode, $target) === null;
         }
         if (empty($state['enabled'])) {
             return true;
         }
-        $target = $this->target($scope, $scopeId);
 
         return $target !== null
             && (($state['installPrefix'] ?? null) !== $target['installPrefix']
@@ -789,7 +853,18 @@ class AgentRegistration
      */
     public function mode(string $scope, int $scopeId): string
     {
-        return (int) $this->inherited('payment/monei/mode', $scope, $scopeId) === Mode::MODE_TEST ? 'test' : 'live';
+        return self::modeName($this->inherited('payment/monei/mode', $scope, $scopeId));
+    }
+
+    /**
+     * Get the name of a `payment/monei/mode` value
+     *
+     * @param mixed $value
+     * @return string live or test
+     */
+    private static function modeName($value): string
+    {
+        return (int) $value === Mode::MODE_TEST ? 'test' : 'live';
     }
 
     /**

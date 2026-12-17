@@ -33,6 +33,7 @@ use Monei\MoneiPayment\Api\Config\MoneiCardPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\LockManagerInterface as OrderLockManagerInterface;
+use Monei\MoneiPayment\Api\PaymentProcessorInterface;
 use Monei\MoneiPayment\Model\Data\PaymentDTO;
 use Monei\MoneiPayment\Model\Payment\Monei;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
@@ -42,12 +43,12 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout (contract v1.2.1).
+ * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout.
  *
  * Each attempt places a new order. A new attempt starts only when the earlier attempt that the contract's "Closed
- * attempt" selects is closed, and it cancels the orders of that attempt and of the skipped attempts first. The verified payment callback settles an agent order (onPayment), and a cron
- * cancels the orders that hold stock with no payment (cleanUp). The design is the "Attempt state × event table" of
- * the Magento agent seller plan (Task 10). Locks: the checkout lock, then the order lock, never the reverse.
+ * attempt" selects is closed, and it cancels the orders of that attempt and of the skipped attempts first. The
+ * verified payment callback settles an agent order (onPayment), and a cron cancels the orders that hold stock with
+ * no payment (cleanUp). Locks: the checkout lock, then the order lock, never the reverse.
  */
 class AgentOrder
 {
@@ -266,34 +267,32 @@ class AgentOrder
     }
 
     /**
-     * Check whether an attempt placed the order
+     * Apply the agent rules to a payment, under the order lock the caller holds
      *
-     * @param OrderInterface $order
-     * @return bool
-     */
-    public function isAgentOrder(OrderInterface $order): bool
-    {
-        return $this->attempts->byOrder((int) $order->getEntityId()) !== null;
-    }
-
-    /**
-     * Apply the agent rules to a verified payment callback, under the order lock the caller holds
-     *
-     * It links the payment to its attempt, and decides whether the module's status handlers may change the order.
+     * Only the verified callback settles an agent order, never the buyer's return or the pending-orders cron. It
+     * links the payment to its attempt, and decides whether the module's status handlers may change the order.
      * A SUCCEEDED pays only when the payment, the attempt and the live order agree (contract "Earlier attempt
      * success", "Payment callback rules"). Else the order is held or stays cancelled, with a note.
      *
      * @param Order $order The order, reloaded under its order lock
      * @param PaymentDTO $payment
-     * @return bool True when the status handlers go on; false when the agent rules decided the callback
+     * @param string $source PaymentProcessorInterface::SOURCE_CALLBACK or SOURCE_FETCH
+     * @return bool True when the status handlers go on; false when the agent rules decided the payment
      */
-    public function onPayment(Order $order, PaymentDTO $payment): bool
+    public function onPayment(Order $order, PaymentDTO $payment, string $source): bool
     {
         $row = $this->attempts->byOrder((int) $order->getEntityId());
         if ($row === null) {
             return true;
         }
         $context = ['orderRef' => (string) $order->getIncrementId(), 'paymentId' => $payment->getId()];
+        if ($source !== PaymentProcessorInterface::SOURCE_CALLBACK) {
+            $this->logger->info('[Agent] Agent order left for its callback', $context + [
+                'status' => $payment->getStatus(),
+            ]);
+
+            return false;
+        }
         if (!self::isAttemptPayment($row, $payment)) {
             // Most likely another payment for the same increment ID: it must not cancel or pay this order.
             $this->logger->critical('[Agent] A payment that is not its attempt\'s reached an agent order', $context);
@@ -332,7 +331,8 @@ class AgentOrder
         }
         if ($payment->isFailed() || $payment->isCanceled() || $payment->isExpired()) {
             if ($isClosed) {
-                return false;
+                // A close whose cancel found the order lock busy left the order open: the status handler cancels it.
+                return $state === Order::STATE_NEW && !self::isPaid($order);
             }
             // The mark first: a cancel with no mark reads as a merchant cancel to the next attempt.
             $this->close($row, self::refusal('unknown', $row['increment_id']));
@@ -376,7 +376,7 @@ class AgentOrder
      * @param OrderInterface $order
      * @return string
      */
-    public function linesFingerprint(OrderInterface $order): string
+    private function linesFingerprint(OrderInterface $order): string
     {
         $lines = [];
         foreach ($order->getAllVisibleItems() as $item) {
@@ -581,7 +581,7 @@ class AgentOrder
     }
 
     /**
-     * Refuse a request or shop currency that v1.2.1 does not support, then an instrument whose gateway is off
+     * Refuse a request or shop currency that the contract does not support, then an instrument whose gateway is off
      *
      * @param array $request
      * @param int $storeId
@@ -648,7 +648,6 @@ class AgentOrder
             'mode' => $request['mode'],
             'amount' => $calculated['quote']['totals']['total'],
             'currency' => $calculated['quote']['currency'],
-            'method' => $method,
             'lines_fingerprint' => self::cartFingerprint($cart),
             'started_at' => $this->now(),
         ]);
@@ -899,7 +898,7 @@ class AgentOrder
     }
 
     /**
-     * Decide a verified SUCCEEDED of an agent order (plan table 5)
+     * Decide a verified SUCCEEDED of an agent order (contract "Payment callback rules")
      *
      * @param Order $order
      * @param PaymentDTO $payment
@@ -945,7 +944,7 @@ class AgentOrder
         // A missing stored fingerprint never equals a computed one.
         $fingerprint = (string) ($row['lines_fingerprint'] ?? '');
         if (!$isAttemptAmount
-            || self::cents((float) $order->getBaseGrandTotal()) !== $row['amount']
+            || AgentCatalog::cents((float) $order->getBaseGrandTotal()) !== $row['amount']
             || (string) $order->getBaseCurrencyCode() !== $row['currency']
             || !hash_equals($fingerprint, $this->linesFingerprint($order))) {
             $this->logger->critical('[Agent] A payment does not match its agent order', [
@@ -988,7 +987,7 @@ class AgentOrder
     }
 
     /**
-     * Cancel the unpaid orders of an abandoned AgentCheckout (plan table 6), under its checkout lock
+     * Cancel the unpaid orders of an abandoned AgentCheckout, under its checkout lock
      *
      * @param string $checkoutId
      * @param int $now
@@ -1282,7 +1281,7 @@ class AgentOrder
      */
     private static function isExpected(Order $order, array $request): bool
     {
-        return self::cents((float) $order->getBaseGrandTotal()) === $request['expectedTotal']
+        return AgentCatalog::cents((float) $order->getBaseGrandTotal()) === $request['expectedTotal']
             && (string) $order->getBaseCurrencyCode() === $request['currency'];
     }
 
@@ -1299,7 +1298,7 @@ class AgentOrder
         $billing = $order->getBillingAddress();
         $shipping = $order->getIsVirtual() ? $billing : ($order->getShippingAddress() ?? $billing);
         $data = [
-            'amount' => self::cents((float) $order->getBaseGrandTotal()),
+            'amount' => AgentCatalog::cents((float) $order->getBaseGrandTotal()),
             'currency' => (string) $order->getBaseCurrencyCode(),
             'order_id' => (string) $order->getIncrementId(),
             'customer' => ['name' => $buyer['name'], 'email' => $buyer['email']]
@@ -1347,7 +1346,7 @@ class AgentOrder
     }
 
     /**
-     * Map a create error (contract v1.2 "Errors"): unknown, then the duplicate messages, then create_failed
+     * Map a create error (contract "Errors"): unknown, then the duplicate messages, then create_failed
      *
      * @param ApiException $e
      * @param string $orderRef
@@ -1496,17 +1495,6 @@ class AgentOrder
     private static function isBlocked(array $row): bool
     {
         return !empty($row['result']['blocked']) && empty($row['result']['closed']);
-    }
-
-    /**
-     * Convert a base-currency amount to cents, as PaymentAmountMatcher does
-     *
-     * @param float $amount
-     * @return int
-     */
-    private static function cents(float $amount): int
-    {
-        return (int) round($amount * 100);
     }
 
     /**

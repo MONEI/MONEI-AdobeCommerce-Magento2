@@ -101,8 +101,8 @@ class GuestPrice
         $active = (float) $product->getFinalPrice(1);
 
         return [
-            'active' => self::toCents($this->display($product, $active, $storeId)),
-            'regular' => self::toCents($this->display($product, (float) $product->getPrice(), $storeId)),
+            'active' => AgentCatalog::cents($this->display($product, $active, $storeId)),
+            'regular' => AgentCatalog::cents($this->display($product, (float) $product->getPrice(), $storeId)),
         ];
     }
 
@@ -184,16 +184,5 @@ class GuestPrice
         $key->setType(TaxClassKeyInterface::TYPE_ID)->setValue((string) $id);
 
         return $key;
-    }
-
-    /**
-     * Convert a base-currency amount to cents, as AgentCatalog does
-     *
-     * @param float $amount
-     * @return int
-     */
-    private static function toCents(float $amount): int
-    {
-        return (int) round($amount * 100);
     }
 }

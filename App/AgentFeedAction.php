@@ -21,7 +21,7 @@ use Monei\MoneiPayment\Service\Agent\AgentFeed;
 
 /**
  * Sends the feed answer as raw bytes and exits, so no response object, output buffer or zlib stream compresses or
- * caches the gzip file again (contract v1.2 "Product feed").
+ * caches the gzip file again (contract "Product feed").
  *
  * It is outside Controller/: the standard router reaches every action there at a second URL. It declares no HTTP
  * method interface, so every method reaches AgentFeed and gets its 405, not the storefront's 404.

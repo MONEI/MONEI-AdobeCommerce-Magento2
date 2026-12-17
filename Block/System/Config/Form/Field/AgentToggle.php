@@ -154,6 +154,12 @@ class AgentToggle extends Field
                 'error',
                 __('This storefront is registered to another MONEI account. Contact MONEI support.'),
             ];
+        } elseif ($status !== null && !$reconnect && !isset($state['pending'])) {
+            // No retry sends this call again: only a new save of the setting does.
+            $messages[] = [
+                'error',
+                __('MONEI did not apply the agent shop change (HTTP %1). Save the setting again.', $status),
+            ];
         }
         if (isset($state['duplicateOf'])) {
             $messages[] = [

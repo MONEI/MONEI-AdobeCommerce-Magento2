@@ -18,8 +18,11 @@ use Magento\Framework\View\Helper\SecureHtmlRenderer;
 use Monei\MoneiPayment\Block\System\Config\Form\Field\AgentToggle;
 use Monei\MoneiPayment\Service\Connect\CallbackUrl;
 use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\RegistrationFakes;
+use Monei\MoneiPayment\Test\Unit\Service\Connect\MemoryFlagStore;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use ReflectionProperty;
+use RuntimeException;
 
 /**
  * The "Sell through AI agents" row on the default scope's payment configuration page, over a real
@@ -70,7 +73,7 @@ class AgentToggleTest extends TestCase
     }
 
     /**
-     * Contract lines 37, 41 and 46. Bug: the toggle shows while MONEI has agent checkout off; or a scope whose
+     * Contract "Registration" rules 1, 5 and 6. Bug: the toggle shows while MONEI has agent checkout off; or a scope whose
      * scoped key was replaced by hand shows no "Reconnect with MONEI" while agent sales are on (so the merchant
      * cannot turn them off either), or shows it while they are off.
      *
@@ -127,7 +130,7 @@ class AgentToggleTest extends TestCase
 
     /**
      * Contract test 18. Bug: a register that failed is not sent again on admin page load, or every page load in
-     * the same minute sends it again.
+     * the same minute sends it again while MONEI still fails.
      */
     public function testAnAdminLoadRetriesAFailedRegisterOncePerMinute(): void
     {
@@ -135,16 +138,46 @@ class AgentToggleTest extends TestCase
         $this->db->rows['default/0/' . self::TOGGLE] = '1';
         $this->server = $this->monei(503);
         $this->registration()->saveToggle('default', 0);
-        $this->server = $this->monei(200);
 
         $this->render('1');
         $this->render('1');
 
-        $this->assertSame(
-            ['{"installPrefix":"","enabled":true}', '{"installPrefix":"","enabled":true}'],
-            array_column($this->puts(), 'body')
+        $this->assertCount(2, $this->puts());
+    }
+
+    /**
+     * Bug: a registration error on the admin page load breaks the whole payment settings page.
+     */
+    public function testTheRowRendersWhenTheReconcileFails(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_a', 'mksec_a');
+        $this->db->rows['default/0/' . self::TOGGLE] = '1';
+        $this->flags = new class extends MemoryFlagStore {
+            public function codesWithPrefix(string $prefix): array
+            {
+                throw new RuntimeException('The flag table is gone.');
+            }
+        };
+
+        $this->assertStringContainsString('<select></select>', $this->render('1'));
+    }
+
+    /**
+     * Bug: a failed deregister or a refused call that no retry sends again shows nothing, so the merchant does not
+     * know that MONEI may still advertise the shop.
+     */
+    public function testACallNoRetrySendsAgainAsksForANewSave(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_a', 'mksec_a');
+        $this->register('default', 0, 'test', '');
+        $this->db->rows['default/0/' . self::TOGGLE] = '0';
+        $this->server = $this->monei(422);
+        $this->registration()->saveToggle('default', 0);
+
+        $this->assertStringContainsString(
+            'MONEI did not apply the agent shop change (HTTP 422). Save the setting again.',
+            $this->render('0')
         );
-        $this->assertTrue($this->registration()->state('default', 0, 'test')['enabled']);
     }
 
     /**
@@ -171,6 +204,7 @@ class AgentToggleTest extends TestCase
         $context->method('getRequest')->willReturn($request);
         $context->method('getEscaper')->willReturn($escaper);
         $context->method('getCache')->willReturn($cache);
+        $context->method('getLogger')->willReturn($this->createMock(LoggerInterface::class));
 
         $element = $this->getMockBuilder(Select::class)->disableOriginalConstructor()
             ->onlyMethods(['getElementHtml', 'getHtmlId'])->getMock();
