@@ -489,6 +489,83 @@ class CallbackVerifierTest extends VerifierTestCase
     }
 
     /**
+     * Bug: after the merchant switches test to live, the signed callback of a payment made in test mode is refused,
+     * so its paid order never settles; or a test payment settles an order whose payment was made in live mode. An
+     * unknown stored value counts as none: the store's mode decides.
+     *
+     * @dataProvider storedPaymentModes
+     */
+    public function testASignedCallbackIsCheckedAgainstTheModeOfTheOrdersPayment(
+        string $storeMode,
+        string $paymentMode,
+        array $expected
+    ): void {
+        $this->config = [
+            self::STORE . 'mode' => $storeMode,
+            self::STORE . 'production_api_key' => 'mk_live_key',
+            self::STORE . 'production_signing_secret' => 'mksec_live_secret',
+            self::STORE . 'test_api_key' => self::KEY,
+            self::STORE . 'test_signing_secret' => self::SECRET,
+        ];
+        $this->orders = ['000000101' => ['paymentId' => '', 'paymentMode' => $paymentMode]];
+        $body = self::body(self::paymentFields('SUCCEEDED', ['livemode' => false]));
+
+        $decision = $this->verifier()->verify($body, self::sign($body, 'v2', self::SECRET));
+
+        $this->assertSame($expected, [$decision['status'], $decision['reason'], $decision['order']]);
+        $this->assertSame([], $this->fetches);
+    }
+
+    public function storedPaymentModes(): array
+    {
+        return [
+            'made in test, store now live' => ['2', 'test', [200, 'ok', 7]],
+            'made in live, store now test' => ['1', 'live', [200, 'livemode', null]],
+            'unknown value, store in test' => ['1', 'sandbox', [200, 'ok', 7]],
+        ];
+    }
+
+    /**
+     * Bug: after the merchant switches the mode, the unsigned callback of a payment made in the old mode is fetched
+     * with the new mode's key (404, a 503 for days) or refused, so its paid order never settles; or a payment of the
+     * other mode settles the order. The body's `livemode` is not proven: it only picks the key to fetch with.
+     *
+     * @dataProvider fetchedPaymentModes
+     */
+    public function testAnUnsignedCallbackIsCheckedAgainstTheModeOfTheOrdersPayment(
+        string $storeMode,
+        ?string $paymentMode,
+        array $body,
+        bool $isLive,
+        array $expected
+    ): void {
+        $this->config = [
+            self::STORE . 'mode' => $storeMode,
+            self::STORE . 'production_api_key' => 'mk_live_key',
+            self::STORE . 'test_api_key' => self::KEY,
+        ];
+        $this->orders = ['000000101' => ['paymentId' => '', 'paymentMode' => $paymentMode]];
+        $this->remote = self::paymentFields('SUCCEEDED', ['livemode' => $isLive]);
+
+        $decision = $this->verifier()->verify(self::body(self::paymentFields('SUCCEEDED', $body)), null);
+
+        $this->assertSame($expected, [$this->fetches[0][0], $decision['status'], $decision['reason']]);
+    }
+
+    public function fetchedPaymentModes(): array
+    {
+        $noLivemode = ['livemode' => null];
+
+        return [
+            'made in test, store now live, no livemode in the body' => ['2', 'test', $noLivemode, false, [self::KEY, 200, 'ok']],
+            'made in test, store now live' => ['2', 'test', [], false, [self::KEY, 200, 'ok']],
+            'made in live, store now test, a live payment' => ['1', 'live', $noLivemode, true, ['mk_live_key', 200, 'ok']],
+            'made in live, a test payment' => ['1', 'live', [], false, [self::KEY, 200, 'livemode']],
+            'no stored mode: the store mode decides' => ['2', null, ['livemode' => true], false, ['mk_live_key', 200, 'livemode']],
+        ];
+    }
+
+    /**
      * Bug: the callback is matched to an order of another store with the same increment id (increment ids repeat
      * across stores), or checked with the request store's credentials, so a payment of website A settles an order
      * of website B, or a store with its own key fetches with another store's key and answers 503 for days.

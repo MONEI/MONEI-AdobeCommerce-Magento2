@@ -11,6 +11,18 @@
     <plugin name="monei_apple_pay_verification" type="Monei\MoneiPayment\Plugin\ApplePayVerification" sortOrder="10" />
   </type>
 
+  <type name="Magento\Framework\App\RouterList">
+    <arguments>
+      <argument name="routerList" xsi:type="array">
+        <item name="monei_agent_feed" xsi:type="array">
+          <item name="class" xsi:type="string">Monei\MoneiPayment\Controller\Router\AgentFeed</item>
+          <item name="disable" xsi:type="boolean">false</item>
+          <item name="sortOrder" xsi:type="string">25</item>
+        </item>
+      </argument>
+    </arguments>
+  </type>
+
   <type name="Magento\Payment\Model\Method\Factory">
     <arguments>
       <argument name="types" xsi:type="array">

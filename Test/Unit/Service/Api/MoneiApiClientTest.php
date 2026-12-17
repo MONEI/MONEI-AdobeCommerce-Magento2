@@ -46,6 +46,7 @@ class MoneiApiClientTest extends TestCase
 
     protected function setUp(): void
     {
+        putenv('MONEI_API_ENVIRONMENT');
         $this->storeManagerMock = $this->createMock(StoreManagerInterface::class);
         $this->moduleConfigMock = $this->createMock(MoneiPaymentModuleConfigInterface::class);
         $this->loggerMock = $this->createMock(Logger::class);
@@ -64,6 +65,11 @@ class MoneiApiClientTest extends TestCase
         $storeMock = $this->createMock(StoreInterface::class);
         $storeMock->method('getId')->willReturn(1);
         $this->storeManagerMock->method('getStore')->willReturn($storeMock);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv('MONEI_API_ENVIRONMENT');
     }
 
     public function testGetApiKey(): void
@@ -126,6 +132,28 @@ class MoneiApiClientTest extends TestCase
 
         $this->assertSame('key_a', $main->getConfig()->getApiKey('Authorization'));
         $this->assertSame('key_b', $keyClient->getConfig()->getApiKey('Authorization'));
+    }
+
+    /**
+     * Contract test 21. Bug: a dev integration key goes to the prod API and gets a 401.
+     */
+    public function testDevEnvironmentSendsCallsToTheDevApi(): void
+    {
+        putenv('MONEI_API_ENVIRONMENT=dev');
+
+        $client = $this->moneiApiClient->createSdkForApiKey('mk_test_dev');
+
+        $this->assertSame('https://api.monei-dev.com/v1', $client->getConfig()->getHost());
+    }
+
+    /**
+     * Bug: a shop with no MONEI_API_ENVIRONMENT sends its payments to a host other than the prod API.
+     */
+    public function testNoEnvironmentSendsCallsToTheProdApi(): void
+    {
+        $client = $this->moneiApiClient->createSdkForApiKey('pk_test_prod');
+
+        $this->assertSame('https://api.monei.com/v1', $client->getConfig()->getHost());
     }
 
     /**

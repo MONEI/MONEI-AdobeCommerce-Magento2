@@ -74,4 +74,26 @@
       <column name="mode" />
     </constraint>
   </table>
+  <table name="monei_agent_attempt" resource="default" engine="innodb" comment="MONEI Agent Checkout Attempt">
+    <column xsi:type="varchar" name="checkout_id" nullable="false" length="128" comment="Agent Checkout ID" />
+    <column xsi:type="int" name="attempt" unsigned="true" nullable="false" identity="false" comment="Attempt" />
+    <column xsi:type="int" name="order_entity_id" unsigned="true" nullable="true" identity="false" comment="Order ID" />
+    <column xsi:type="varchar" name="increment_id" nullable="false" length="50" comment="Order Increment ID" />
+    <column xsi:type="smallint" name="store_id" unsigned="true" nullable="false" identity="false" comment="Store ID" />
+    <column xsi:type="varchar" name="mode" nullable="false" length="4" comment="Mode (test or live)" />
+    <column xsi:type="bigint" name="amount" unsigned="true" nullable="false" identity="false" comment="Amount" />
+    <column xsi:type="varchar" name="currency" nullable="false" length="3" comment="Currency" />
+    <column xsi:type="varchar" name="method" nullable="false" length="32" comment="Payment Method" />
+    <column xsi:type="varchar" name="lines_fingerprint" nullable="true" length="64" comment="Lines Fingerprint" />
+    <column xsi:type="varchar" name="state" nullable="false" length="16" comment="State" />
+    <column xsi:type="int" name="started_at" unsigned="true" nullable="false" identity="false" comment="Started At" />
+    <column xsi:type="text" name="result" nullable="true" comment="Result JSON" />
+    <constraint xsi:type="primary" referenceId="PRIMARY">
+      <column name="checkout_id" />
+      <column name="attempt" />
+    </constraint>
+    <index referenceId="MONEI_AGENT_ATTEMPT_ORDER_ENTITY_ID" indexType="btree">
+      <column name="order_entity_id" />
+    </index>
+  </table>
 </schema>

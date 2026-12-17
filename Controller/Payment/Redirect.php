@@ -15,12 +15,14 @@ use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\Controller\Result\Redirect as MagentoRedirect;
 use Magento\Sales\Api\Data\OrderInterface;
+use Magento\Sales\Api\OrderPaymentRepositoryInterface;
 use Magento\Sales\Model\Order\Address;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\Model\Payment;
 use Monei\Model\PaymentNextAction;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
+use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Shared\PaymentMethodCodeMapper;
 
 /**
@@ -60,6 +62,11 @@ class Redirect implements HttpGetActionInterface
     private StoreManagerInterface $storeManager;
 
     /**
+     * @var OrderPaymentRepositoryInterface
+     */
+    private OrderPaymentRepositoryInterface $orderPaymentRepository;
+
+    /**
      * Constructor.
      *
      * @param Session $checkoutSession
@@ -68,6 +75,7 @@ class Redirect implements HttpGetActionInterface
      * @param PaymentMethodCodeMapper $paymentMethodCodeMapper
      * @param CustomerServiceInterface $customerService
      * @param StoreManagerInterface $storeManager
+     * @param OrderPaymentRepositoryInterface $orderPaymentRepository
      */
     public function __construct(
         Session $checkoutSession,
@@ -75,7 +83,8 @@ class Redirect implements HttpGetActionInterface
         MagentoRedirect $resultRedirectFactory,
         PaymentMethodCodeMapper $paymentMethodCodeMapper,
         CustomerServiceInterface $customerService,
-        StoreManagerInterface $storeManager
+        StoreManagerInterface $storeManager,
+        OrderPaymentRepositoryInterface $orderPaymentRepository
     ) {
         $this->checkoutSession = $checkoutSession;
         $this->createPayment = $createPayment;
@@ -83,6 +92,7 @@ class Redirect implements HttpGetActionInterface
         $this->paymentMethodCodeMapper = $paymentMethodCodeMapper;
         $this->customerService = $customerService;
         $this->storeManager = $storeManager;
+        $this->orderPaymentRepository = $orderPaymentRepository;
     }
 
     /**
@@ -129,6 +139,8 @@ class Redirect implements HttpGetActionInterface
 
         /** @var Payment $payment */
         $payment = $this->createPayment->execute($data);
+        CreatePayment::storePaymentMode($payment, $order->getPayment());
+        $this->orderPaymentRepository->save($order->getPayment());
         $nextAction = $payment->getNextAction();
 
         if ($nextAction instanceof PaymentNextAction && $nextAction->getRedirectUrl()) {

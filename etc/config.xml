@@ -12,6 +12,7 @@
       <monei>
         <active>0</active>
         <mode>1</mode>
+        <agent_enabled>0</agent_enabled>
         <test_url>https://api.monei.com/v1/</test_url>
         <production_url>https://api.monei.com/v1/</production_url>
         <title>Pay with other payment methods</title>

@@ -112,6 +112,7 @@ class CreateLoggedMoneiPaymentInSiteTest extends TestCase
 
         // Create a mock of the Quote class
         $this->quoteMock = $this->createMock(QuoteStub::class);
+        $this->quoteMock->method('getPayment')->willReturn($this->createMock(Quote\Payment::class));
 
         $this->quoteAddressMock = $this->createMock(Quote\Address::class);
 

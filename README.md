@@ -18,6 +18,7 @@ Accept payments through [MONEI](https://monei.com) in your Adobe Commerce (Magen
     - [Manual Installation](#manual-installation)
     - [Bitnami Installation](#bitnami-installation)
     - [Before You Begin](#before-you-begin)
+  - [Sell through AI agents](#sell-through-ai-agents)
 
 ## Overview
 
@@ -34,6 +35,7 @@ MONEI Payments for Adobe Commerce (Magento 2) allows you to seamlessly integrate
 - Integration with the official MONEI PHP SDK for reliable API communication
 - Automatic Apple Pay domain verification through configuration settings
 - Connect with MONEI: the store gets its own scoped API key and signing secret, per configuration scope, without copying keys by hand
+- Sell through AI agents: AI shopping agents buy through MONEI, and the store serves an OpenAI product feed
 - Payments of logged-in customers link to a MONEI customer
 - Deleting a saved card in Magento also deletes it at MONEI (only cards saved after the customer link)
 - Deleting a Magento customer also deletes the linked MONEI customer and the cards saved under it
@@ -44,7 +46,7 @@ MONEI Payments for Adobe Commerce (Magento 2) allows you to seamlessly integrate
 - PHP: ^8.1.0
 - Magento: >=2.4.4 (Support for Magento 2.4.0-2.4.3 release line ended on November 28, 2022) ([Adobe Commerce Release Versions](https://experienceleague.adobe.com/en/docs/commerce-operations/release/versions))
 - MONEI Account ([Sign up here](https://monei.com/signup))
-- MONEI PHP SDK: ^2.16 (automatically installed with Composer)
+- MONEI PHP SDK: ^2.18.3 (automatically installed with Composer)
 
 ## Installation
 
@@ -141,3 +143,43 @@ In **Stores → Configuration → Sales → Payment Methods → MONEI**, pick th
 The button needs an `https` store URL that MONEI accepts. Otherwise the page shows "Use manual keys", and the manual key fields work as before.
 
 For development, point the module at another broker with the `MONEI_CONNECT_BASE_URL` environment variable (or a PHP constant of that name). The broker accepts only a public `https` callback URL, so a local store needs a tunnel.
+
+## Sell through AI agents
+
+AI shopping agents can buy from your store through MONEI. MONEI asks the store for prices and stock, the store places a guest order, and the buyer pays it with MONEI Card or Bizum. The MONEI payment callback pays the order. A cron job cancels agent orders that have no payment 24 hours after the last attempt.
+
+### Turn it on
+
+1. Connect the scope with **Connect with MONEI** (see above). Manual API keys cannot sell through agents.
+2. In **Stores → Configuration → Sales → Payment Methods → MONEI**, at the connected scope, set **Sell through AI agents** to **Yes** and save.
+3. Keep **MONEI Card Insite** and **MONEI Bizum Insite** enabled for the methods that agents can use.
+
+The field shows only at a connected scope and only while MONEI offers AI agent checkout. When it is on, the field shows a link to the agent shop profile and the product feed URL.
+
+The setting registers the store with MONEI in the scope's current mode. In test mode, agents make test payments. When you change the mode, the module registers the store in the new mode. **No** removes the registration. **Disconnect** removes it and sets the field to **No**. If the field shows **Reconnect with MONEI**, connect the scope again.
+
+### Product feed
+
+The store serves an OpenAI product feed. Its URL is the base URL of the scope's default store view and the file name:
+
+```text
+{store view base URL}monei-agent-feed.jsonl.gz
+```
+
+For example, `https://shop.example/default/monei-agent-feed.jsonl.gz` when the store code is in the URL. Use the URL that the field shows. Other store views of the scope answer 404 at this path. The feed lists the products that a guest can buy on that store view. It needs no login. The feed is cached for 60 seconds. When **Sell through AI agents** is **No**, the URL answers 404.
+
+### Web server, Varnish and CDN
+
+- **Web server.** The feed URL must reach PHP. A rule that sends every `.gz` URL to static files (for example an nginx `location ~* \.gz$` block outside `/static/` and `/media/`) answers 404 for the feed. Magento's `nginx.conf.sample` is correct.
+- **Varnish.** Include `etc/varnish-config.vcl` before Magento's subroutines. Otherwise Magento's `vcl_deliver` changes the feed's `Cache-Control` to `no-store`.
+- **CDN.** A CDN in front of the store can cache the feed. Cloudflare caches every `.gz` URL by default. After you set **Sell through AI agents** to **No**, it can serve the feed for up to 60 seconds, or longer with an edge cache rule. Its Browser Cache TTL lets a client keep the feed for up to 4 hours. Bypass the CDN cache for the feed URL.
+
+### Known limits
+
+- **Last unit with MSI.** An agent checkout can make a new attempt after an earlier one failed. When the earlier order held the last unit of a product, an immediate retry can answer "out of stock": MSI updates salability later, through a queue consumer. A retry after Magento cron runs that consumer works.
+- **Changed store URL.** A change of the store URL path (URL rewrites, store code in URLs or the base URL) registers a new agent shop at MONEI. The old one stays active. Set **Sell through AI agents** to **No** before the change, and to **Yes** after it.
+- **One order per attempt.** Each attempt of an agent checkout has its own Magento order. Before a new attempt, the module checks the payment of the latest earlier attempt only. If an older card payment of the same checkout goes on to 3D Secure after a newer attempt failed, a second payment can start. If both payments succeed, the order of the second success is not paid, and its comment names the payment to refund.
+- **Hold and cancel.** A hold or a cancel stops new attempts only when it is on one of the latest orders of the checkout. A hold or a cancel on an older order does not.
+- **Payment by hand.** A failed agent payment cancels its order, and Magento cannot invoice a cancelled order. To take a payment outside MONEI, invoice the order before its payment fails.
+- **Currencies.** Agents cannot buy in JPY or JOD, or in a currency that MONEI does not support.
+- **OpenAI.** OpenAI has not yet confirmed the feed format and URL. OpenAI's standard upload targets the US.

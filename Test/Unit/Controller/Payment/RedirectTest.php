@@ -21,6 +21,7 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Payment\Model\MethodInterface;
 use Magento\Quote\Model\Quote;
 use Magento\Sales\Api\Data\OrderInterface;
+use Magento\Sales\Api\OrderPaymentRepositoryInterface;
 use Magento\Sales\Model\Order\Address;
 use Magento\Sales\Model\Order\Payment;
 use Magento\Sales\Model\Order;
@@ -128,6 +129,11 @@ class RedirectTest extends TestCase
     private $_customerServiceMock;
 
     /**
+     * @var OrderPaymentRepositoryInterface|MockObject
+     */
+    private $orderPaymentRepository;
+
+    /**
      * Set up test environment
      *
      * @return void
@@ -146,6 +152,7 @@ class RedirectTest extends TestCase
         $this->_moneiPaymentMock = $this->createMock(MoneiPayment::class);
         $this->_nextActionMock = $this->createMock(PaymentNextAction::class);
         $this->_customerServiceMock = $this->createMock(CustomerServiceInterface::class);
+        $this->orderPaymentRepository = $this->createMock(OrderPaymentRepositoryInterface::class);
 
         $storeMock = $this->createMock(StoreInterface::class);
         $storeMock->method('getId')->willReturn(2);
@@ -184,7 +191,8 @@ class RedirectTest extends TestCase
             $this->_resultRedirectMock,
             $this->_paymentMethodCodeMapperMock,
             $this->_customerServiceMock,
-            $storeManagerMock
+            $storeManagerMock,
+            $this->orderPaymentRepository
         );
     }
 
@@ -317,6 +325,34 @@ class RedirectTest extends TestCase
 
         // Assert redirect is returned
         $this->assertSame($this->_resultRedirectMock, $result);
+    }
+
+    /**
+     * Bug: the order keeps no mode of its payment, so after the merchant switches test to live, the payment's signed
+     * callback is refused and the paid order never settles.
+     */
+    public function testTheOrderPaymentSavesTheModeOfTheCreatedPayment(): void
+    {
+        $this->_createPaymentMock->method('execute')
+            ->willReturn(new MoneiPayment(['id' => 'pay_1', 'livemode' => false]));
+        $this->_resultRedirectMock->method('setPath')->willReturnSelf();
+        $stored = [];
+        $this->_paymentMock->method('setAdditionalInformation')->willReturnCallback(
+            function ($key, $value) use (&$stored) {
+                $stored[$key] = $value;
+                return $this->_paymentMock;
+            }
+        );
+        $saved = null;
+        $this->orderPaymentRepository->expects($this->once())->method('save')->with($this->_paymentMock)
+            ->willReturnCallback(function ($payment) use (&$stored, &$saved) {
+                $saved = $stored;
+                return $payment;
+            });
+
+        $this->_controller->execute();
+
+        $this->assertSame(['monei_payment_mode' => 'test'], $saved);
     }
 
     /**

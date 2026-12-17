@@ -94,6 +94,11 @@ class CreateGuestMoneiPaymentInSiteTest extends TestCase
      */
     private CreateGuestMoneiPaymentInSite $createGuestPaymentService;
 
+    /**
+     * @var array Additional information set on the quote payment
+     */
+    private array $quotePaymentInformation = [];
+
     protected function setUp(): void
     {
         $this->loggerMock = $this->createMock(Logger::class);
@@ -110,6 +115,13 @@ class CreateGuestMoneiPaymentInSiteTest extends TestCase
 
         // Create a mock of the Quote class
         $this->quoteMock = $this->createMock(QuoteStub::class);
+        $this->quotePaymentInformation = [];
+        $quotePayment = $this->createMock(Quote\Payment::class);
+        $quotePayment->method('setAdditionalInformation')->willReturnCallback(function ($key, $value) use ($quotePayment) {
+            $this->quotePaymentInformation[$key] = $value;
+            return $quotePayment;
+        });
+        $this->quoteMock->method('getPayment')->willReturn($quotePayment);
 
         $this->quoteAddressMock = $this->createMock(Quote\Address::class);
 
@@ -284,6 +296,30 @@ class CreateGuestMoneiPaymentInSiteTest extends TestCase
 
         // Verify result
         $this->assertEquals([['id' => $paymentId]], $result);
+    }
+
+    /**
+     * Bug: the quote payment keeps no mode of the created payment, so the order placed from the quote cannot tell
+     * which mode its payment's callback must have after the merchant switches test to live.
+     */
+    public function testTheQuotePaymentKeepsTheModeOfTheCreatedPayment(): void
+    {
+        $this->checkoutSessionMock->method('getQuote')->willReturn($this->quoteMock);
+        $this->quoteMock->method('getId')->willReturn(1);
+        $this->quoteMock->method('getReservedOrderId')->willReturn('000000123');
+        $this->quoteMock->method('getBaseGrandTotal')->willReturn(10.0);
+        $this->quoteMock->method('getBaseCurrencyCode')->willReturn('EUR');
+        $this->quoteMock->method('getShippingAddress')->willReturn($this->quoteAddressMock);
+        $this->quoteMock->method('getBillingAddress')->willReturn($this->quoteAddressMock);
+        $this->createPaymentMock->method('execute')->willReturn(new Payment(['id' => 'pay_1', 'livemode' => true]));
+        $saved = [];
+        $this->quoteRepositoryMock->method('save')->willReturnCallback(function () use (&$saved) {
+            $saved = $this->quotePaymentInformation;
+        });
+
+        $this->createGuestPaymentService->execute('masked_1', 'customer@example.com');
+
+        $this->assertSame(['monei_payment_mode' => 'live'], $saved);
     }
 
     /**

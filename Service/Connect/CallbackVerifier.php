@@ -44,7 +44,8 @@ use Throwable;
  *   the amount, as of a signed payment. GetPayment answers from the fetched model, so processing does not fetch
  *   again.
  * - Else (a manual pk_ key): v1 with that key.
- * A signed body of the other mode changes nothing.
+ * A payment of another mode than the one the order's payment was created in (else the store's mode) changes
+ * nothing, signed or fetched.
  */
 class CallbackVerifier
 {
@@ -166,7 +167,8 @@ class CallbackVerifier
         }
         $storeId = (int) $order->getStoreId();
         $storeMode = (int) $this->config('payment/monei/mode', $storeId) === Mode::MODE_TEST ? 'test' : 'live';
-        $mode = $storeMode;
+        $paymentMode = self::paymentMode($order, $storeMode);
+        $mode = $paymentMode;
         if (isset($data['livemode']) && is_bool($data['livemode'])) {
             $mode = $data['livemode'] ? 'live' : 'test';
         }
@@ -177,36 +179,53 @@ class CallbackVerifier
             : '';
 
         if ($secret !== '' && $signature !== null && self::signatureValid($body, $signature, '', $secret)) {
-            return $this->signed($body, $mode, $storeMode, $order);
+            return $this->signed($body, $mode, $paymentMode, $order);
         }
         if (strpos($key, 'mk_') === 0) {
-            return $this->fetched($data, $signature, $key, $order, $storeMode, $bodyStore !== null);
+            return $this->fetched($data, $signature, $key, $order, $paymentMode, $bodyStore !== null);
         }
         // An empty key gives an HMAC that anyone can make.
         if ($key === '' || $signature === null || !self::signatureValid($body, $signature, $key, null)) {
             return self::refused(401, 'signature');
         }
 
-        return $this->signed($body, $mode, $storeMode, $order);
+        return $this->signed($body, $mode, $paymentMode, $order);
     }
 
     /**
-     * Accept a signed body of the order store's mode. A signature of the other mode proves the body, not that it
-     * may change this order: a test payment must not settle a live order.
+     * Accept a signed body of the mode the order's payment was created in. A signature of the other mode proves the
+     * body, not that it may change this order: a test payment must not settle a live order.
      *
      * @param string $body
      * @param string $mode The mode whose key or secret proved the body
-     * @param string $storeMode The mode of the order's store
+     * @param string $paymentMode See paymentMode()
      * @param Order $order
      * @return array{status: int, payment: array|null, reason: string, order: int|null}
      */
-    private function signed(string $body, string $mode, string $storeMode, Order $order): array
+    private function signed(string $body, string $mode, string $paymentMode, Order $order): array
     {
-        if ($mode !== $storeMode) {
+        if ($mode !== $paymentMode) {
             return self::refused(200, 'livemode');
         }
 
         return self::accepted((array) json_decode($body), $order);
+    }
+
+    /**
+     * Get the mode the order's payment was created in, or the order store's mode when the order has none stored
+     *
+     * The merchant can switch the mode while a payment is open: its callback must still settle the order.
+     *
+     * @param Order $order
+     * @param string $storeMode
+     * @return string
+     */
+    private static function paymentMode(Order $order, string $storeMode): string
+    {
+        $payment = $order->getPayment();
+        $mode = $payment ? $payment->getAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE) : null;
+
+        return in_array($mode, ['test', 'live'], true) ? $mode : $storeMode;
     }
 
     /**
@@ -243,7 +262,7 @@ class CallbackVerifier
      * @param string|null $signature
      * @param string $key
      * @param Order $order
-     * @param string $storeMode The mode of the order's store
+     * @param string $paymentMode See paymentMode()
      * @param bool $storeHinted Whether the body's store metadata chose the order
      * @return array{status: int, payment: array|null, reason: string, order: int|null}
      */
@@ -252,7 +271,7 @@ class CallbackVerifier
         ?string $signature,
         string $key,
         Order $order,
-        string $storeMode,
+        string $paymentMode,
         bool $storeHinted
     ): array
     {
@@ -299,7 +318,7 @@ class CallbackVerifier
             : $storeHinted) {
             return self::refused(200, 'store');
         }
-        if (($fetched['livemode'] ?? null) !== ($storeMode === 'live')) {
+        if (($fetched['livemode'] ?? null) !== ($paymentMode === 'live')) {
             return self::refused(200, 'livemode');
         }
         $status = (string) ($fetched['status'] ?? '');

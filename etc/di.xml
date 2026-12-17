@@ -8,6 +8,10 @@
   xsi:noNamespaceSchemaLocation="urn:magento:framework:ObjectManager/etc/config.xsd"
 >
   <preference
+    for="Monei\MoneiPayment\Service\Agent\AgentHandlerInterface"
+    type="Monei\MoneiPayment\Service\Agent\AgentHandler"
+  />
+  <preference
     for="Monei\MoneiPayment\Api\Config\AllMoneiPaymentModuleConfigInterface"
     type="Monei\MoneiPayment\Model\Config\AllMoneiPaymentModuleConfig"
   />
@@ -688,6 +692,8 @@
       <argument name="createVaultPayment" xsi:type="object">
         Monei\MoneiPayment\Service\Order\CreateVaultPayment
       </argument>
+      <!-- A proxy: most callbacks are not for agent orders, and AgentOrder pulls in the quote and catalog services -->
+      <argument name="agentOrder" xsi:type="object">Monei\MoneiPayment\Service\Agent\AgentOrder\Proxy</argument>
     </arguments>
   </type>
 

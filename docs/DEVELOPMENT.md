@@ -123,6 +123,35 @@ Your local environment will now be accessible at `https://magento.monei-dev-tunn
 
 - **Important**: Do not leave instances with Cloudflare Tunnel enabled running long-term, as your instance is publicly available to the world. Turn off the tunnel container once testing is finished.
 
+## MONEI Dev Environment
+
+MONEI staff can use [MONEI/monei-magento-dev-env](https://github.com/MONEI/monei-magento-dev-env) (private). It is a Magento 2.4.8-p1 store with Luma, built on docker-magento, behind `https://magento.monei-dev-tunnel.com`. Follow its README. The Playwright screenshot baselines are valid only on this stack.
+
+To send calls to MONEI's dev services, set these variables on the PHP-FPM service and in the cron environment. A PHP constant of the same name also works.
+
+| Variable | Value | Effect |
+| --- | --- | --- |
+| `MONEI_API_ENVIRONMENT` | `dev` | The SDK and the agent shop registration call `https://api.monei-dev.com/v1`. |
+| `MONEI_CONNECT_BASE_URL` | `https://oauth.monei-dev.com` | **Connect with MONEI** uses the dev broker. |
+
+Without them, the module calls the production API and broker. A dev key does not work on the production API.
+
+## Agent Sales Test
+
+`tests/playwright/specs/agent-connect.spec.ts` connects the store with MONEI on the dev broker, then sets **Sell through AI agents** to Yes, No and Yes again. It checks the agent shop profile at each step. It needs the dev environment above, so it skips when `CI` is set.
+
+Set these variables in the shell that runs it. Do not write them to a file in the repository.
+
+- `MAGENTO_ADMIN_USER`, `MAGENTO_ADMIN_PASSWORD`, `MAGENTO_ADMIN_FRONTNAME`: from the stack's `env/magento.env`.
+- `MONEI_E2E_MAGENTO_DIR`: the monei-magento-dev-env checkout. The spec runs `bin/clinotty` there.
+- `QA_EMAIL`, `QA_PASSWORD`: the dev dashboard QA user, for the Connect test only. Without them, the Connect test skips and the other tests use the stored keys. Each Connect makes new dev keys.
+
+```bash
+yarn test:e2e tests/playwright/specs/agent-connect.spec.ts --project=chromium
+```
+
+Never run it with `--trace`: a trace keeps the passwords in its DOM snapshots.
+
 ## Troubleshooting
 
 If you encounter issues with the module:

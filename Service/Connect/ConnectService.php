@@ -22,6 +22,7 @@ use Monei\ApiException;
 use Monei\ConnectException;
 use Monei\Model\RegisterApplePayDomainRequest;
 use Monei\MoneiPayment\Api\Config\MoneiGoogleApplePaymentModuleConfigInterface;
+use Monei\MoneiPayment\Service\Agent\AgentRegistration;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Logger;
 use Throwable;
@@ -99,6 +100,11 @@ class ConnectService
     private StoreManagerInterface $storeManager;
 
     /**
+     * @var AgentRegistration
+     */
+    private AgentRegistration $agentRegistration;
+
+    /**
      * @param FlagStore $flags
      * @param ScopeConfigInterface $scopeConfig
      * @param WriterInterface $configWriter
@@ -109,6 +115,7 @@ class ConnectService
      * @param Logger $logger
      * @param LockedCredentials $lockedCredentials
      * @param StoreManagerInterface $storeManager
+     * @param AgentRegistration $agentRegistration
      */
     public function __construct(
         FlagStore $flags,
@@ -120,7 +127,8 @@ class ConnectService
         DateTime $dateTime,
         Logger $logger,
         LockedCredentials $lockedCredentials,
-        StoreManagerInterface $storeManager
+        StoreManagerInterface $storeManager,
+        AgentRegistration $agentRegistration
     ) {
         $this->flags = $flags;
         $this->scopeConfig = $scopeConfig;
@@ -132,6 +140,7 @@ class ConnectService
         $this->logger = $logger;
         $this->lockedCredentials = $lockedCredentials;
         $this->storeManager = $storeManager;
+        $this->agentRegistration = $agentRegistration;
     }
 
     /**
@@ -206,7 +215,7 @@ class ConnectService
             $outcome = self::failed($e->getError());
         }
         if ($outcome['switched']) {
-            $this->afterSwitch($outcome['switched'], $applePayHosts);
+            $this->afterSwitch($scope, $scopeId, $outcome['switched'], $applePayHosts);
         }
         // A front route cannot make a valid admin link: the settings page shows the result on its next load.
         $this->flags->set(self::resultFlag($scope, $scopeId), [
@@ -224,12 +233,12 @@ class ConnectService
      * active at MONEI until the merchant revokes them.
      *
      * Empty values, never a delete: a delete lets the scope inherit the credentials of a parent scope, possibly of
-     * another account.
+     * another account. The same applies to the agent sales toggle, which goes off.
      *
      * @param string $scope
      * @param int $scopeId
-     * @return array{cleared: string[], locked: string[]} The connected modes cleared, and those left because the
-     *     deployment configuration sets them
+     * @return array{cleared: string[], locked: string[], advertised: string[]} The connected modes cleared, those
+     *     left because the deployment configuration sets them, and the AgentShops that MONEI may still advertise
      */
     public function disconnect(string $scope, int $scopeId): array
     {
@@ -243,6 +252,12 @@ class ConnectService
         $connected = $this->connectedModes($scope, $scopeId);
         $locked = array_values(array_intersect($connected, $this->lockedModes($scope, $scopeId)));
         $cleared = array_values(array_diff($connected, $locked));
+        $advertised = [];
+        if ($cleared) {
+            // The deregistration needs the keys that the writes below clear.
+            $advertised = $this->agentRegistration->disconnect($scope, $scopeId, $this->apiKeys($scope, $scopeId));
+            $this->configWriter->save(AgentRegistration::TOGGLE_PATH, '0', $scope, $scopeId);
+        }
         foreach ($cleared as $mode) {
             foreach (self::FIELDS as $field) {
                 $this->configWriter->save(self::path($mode, $field), '', $scope, $scopeId);
@@ -250,7 +265,7 @@ class ConnectService
         }
         $this->flush();
 
-        return ['cleared' => $cleared, 'locked' => $locked];
+        return ['cleared' => $cleared, 'locked' => $locked, 'advertised' => $advertised];
     }
 
     /**
@@ -506,16 +521,27 @@ class ConnectService
     }
 
     /**
-     * Clean the config cache, reset the SDK cache and register the Apple Pay domains of each new key
+     * Clean the config cache, reset the SDK cache, re-register the AgentShop and register the Apple Pay domains of
+     * each new key
      *
+     * @param string $scope
+     * @param int $scopeId
      * @param array<string, array> $switched
      * @param array<string, string[]> $applePayHosts The result of applePayHosts(), read before the switch
      * @return void
      */
-    private function afterSwitch(array $switched, array $applePayHosts): void
+    private function afterSwitch(string $scope, int $scopeId, array $switched, array $applePayHosts): void
     {
         $this->flush();
         foreach ($switched as $mode => $keys) {
+            try {
+                $this->agentRegistration->afterSwitch($scope, $scopeId, $mode, $keys);
+            } catch (Throwable $e) {
+                // The new key works: a registration error keeps the switch.
+                $this->logger->error(
+                    '[Connect] AgentShop registration after connect failed (' . $mode . '): ' . get_class($e)
+                );
+            }
             foreach ($applePayHosts[$mode] as $domain) {
                 try {
                     $this->apiClient->createSdkForApiKey($keys['apiKey'])->applePayDomain->register(
