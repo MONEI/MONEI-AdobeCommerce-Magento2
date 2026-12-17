@@ -14,6 +14,7 @@ namespace Monei\MoneiPayment\Service\Agent;
 use Magento\Catalog\Model\Product;
 use Magento\Customer\Api\Data\GroupInterface;
 use Magento\Customer\Api\GroupManagementInterface;
+use Magento\Quote\Model\Quote;
 use Magento\Tax\Api\Data\QuoteDetailsInterfaceFactory;
 use Magento\Tax\Api\Data\QuoteDetailsItemInterfaceFactory;
 use Magento\Tax\Api\Data\TaxClassKeyInterface;
@@ -23,7 +24,7 @@ use Magento\Tax\Model\Config as TaxConfig;
 
 /**
  * The unit price of one item that a guest sees on the storefront, in base-currency cents, on the tax basis of the
- * store view's catalog price display.
+ * store view's catalog price display; and a carrier rate net of tax for a guest cart.
  *
  * It reads nothing from the customer session: the feed is built by whichever request comes first, and a logged-in
  * requester's group, tax class or default address must not price the public file. Catalog\Helper\Data::getTaxPrice
@@ -103,6 +104,40 @@ class GuestPrice
             'active' => self::toCents($this->display($product, $active, $storeId)),
             'regular' => self::toCents($this->display($product, (float) $product->getPrice(), $storeId)),
         ];
+    }
+
+    /**
+     * Get a carrier rate net of tax, at the guest cart's addresses
+     *
+     * Not Tax\Helper\Data::getShippingPrice(): it returns the rate unchanged when the catalog shows prices with tax
+     * and the cart shows them without (Tax\Model\Config::needPriceConversion() is false), so a rate that includes
+     * tax stays gross.
+     *
+     * @param float $price The rate's price, as the carrier gives it
+     * @param Quote $cart
+     * @param int $storeId
+     * @return float
+     */
+    public function shippingNet(float $price, Quote $cart, int $storeId): float
+    {
+        if ($price <= 0) {
+            return $price;
+        }
+        $item = $this->itemFactory->create();
+        $item->setCode('shipping')
+            ->setType('shipping')
+            ->setQuantity(1)
+            ->setUnitPrice($price)
+            ->setIsTaxIncluded((bool) $this->taxConfig->shippingPriceIncludesTax($storeId))
+            ->setTaxClassKey($this->classKey((int) $this->taxConfig->getShippingTaxClass($storeId)));
+        $details = $this->detailsFactory->create();
+        $details->setItems([$item])
+            ->setShippingAddress($cart->getShippingAddress()->getDataModel())
+            ->setBillingAddress($cart->getBillingAddress()->getDataModel())
+            ->setCustomerTaxClassKey($this->classKey((int) $this->groups->getNotLoggedInGroup()->getTaxClassId()));
+        $taxed = $this->taxCalculation->calculateTax($details, $storeId)->getItems();
+
+        return (float) reset($taxed)->getPrice();
     }
 
     /**

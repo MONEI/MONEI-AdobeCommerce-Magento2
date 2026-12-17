@@ -25,6 +25,11 @@ class FakeAddress extends Address
     public array $errors = [];
 
     /**
+     * @var mixed What getDataModel() gives: the customer address that a tax calculation reads
+     */
+    public $dataModel = null;
+
+    /**
      * Skip Magento's constructor: the fake needs none of its services
      */
     public function __construct()
@@ -39,6 +44,14 @@ class FakeAddress extends Address
     public function collectShippingRates()
     {
         return $this;
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function getDataModel($defaultBillingAddressId = null, $defaultShippingAddressId = null)
+    {
+        return $this->dataModel;
     }
 
     /**

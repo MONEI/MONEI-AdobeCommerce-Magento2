@@ -12,6 +12,7 @@ use Magento\Catalog\Model\ResourceModel\Product\CollectionFactory;
 use Magento\Cms\Api\Data\PageInterface;
 use Magento\Cms\Api\GetPageByIdentifierInterface;
 use Magento\ConfigurableProduct\Model\Product\Type\Configurable;
+use Magento\Customer\Api\Data\AddressInterface;
 use Magento\Customer\Api\Data\GroupInterface;
 use Magento\Customer\Api\GroupManagementInterface;
 use Magento\Directory\Model\AllowedCountries;
@@ -39,7 +40,6 @@ use Magento\Tax\Api\Data\TaxClassKeyInterfaceFactory;
 use Magento\Tax\Api\Data\TaxDetailsInterface;
 use Magento\Tax\Api\Data\TaxDetailsItemInterface;
 use Magento\Tax\Api\TaxCalculationInterface;
-use Magento\Tax\Helper\Data as TaxHelper;
 use Magento\Tax\Model\Config as TaxConfig;
 use Magento\Tax\Model\Sales\Quote\ItemDetails;
 use Magento\Tax\Model\Sales\Quote\QuoteDetails;
@@ -136,6 +136,11 @@ class AgentContractTest extends TestCase
      * @var bool Whether the store view shows catalog prices with tax
      */
     private bool $displaysTax = false;
+
+    /**
+     * @var bool Whether the carrier rates include tax
+     */
+    private bool $shippingIncludesTax = false;
 
     /**
      * The tax calculations that GuestPrice asked for
@@ -540,6 +545,27 @@ class AgentContractTest extends TestCase
             . '"shipping":300,"total":2783},"currency":"EUR","messages":[]}',
             json_encode($quote)
         );
+    }
+
+    /**
+     * Contract quote rule 2: an option the agent has not selected is net of tax too, at the cart's addresses. Bug
+     * (dev stack, Task 14): with shipping prices that include tax, catalog prices shown with tax and cart prices
+     * shown without, Magento's tax helper skips the conversion, and the option shows the gross 500 while the same
+     * rate, once selected, charges 413 net.
+     */
+    public function testAnUnselectedShippingOptionIsNetOfTax(): void
+    {
+        $this->shippingIncludesTax = true;
+        $this->cart->shipping->dataModel = $this->createMock(AddressInterface::class);
+        $this->cart->shipping->rates = [['flat_rate:1', 'Flat rate', '', 5.0], ['local_pickup:2', 'Local pickup', '', 0.0]];
+
+        $quote = $this->catalog()->calculate($this->quote(), 1)['quote'];
+
+        $this->assertSame([
+            ['id' => 'flat_rate:1', 'title' => 'Flat rate', 'amount' => 413],
+            ['id' => 'local_pickup:2', 'title' => 'Local pickup', 'amount' => 0],
+        ], $quote['shippingOptions']);
+        $this->assertSame($this->cart->shipping->dataModel, $this->taxRequests[0]->getShippingAddress());
     }
 
     /**
@@ -2717,7 +2743,7 @@ class AgentContractTest extends TestCase
 
     /**
      * Get the real AgentCatalog over the faked Magento edges: the quote factory, the product repository, the
-     * configurable type, the store and the tax helper
+     * configurable type, the store and the tax calculation
      *
      * @return AgentCatalog
      */
@@ -2770,15 +2796,13 @@ class AgentContractTest extends TestCase
 
             return $product;
         });
-        $taxHelper = $this->createMock(TaxHelper::class);
-        $taxHelper->method('getShippingPrice')->willReturnArgument(0);
 
         return new AgentCatalog(
             $quoteFactory,
             $repository,
             $this->configurable(),
             $this->storeManager(),
-            $taxHelper,
+            $this->guestPrice(),
             new SetExpressAddressesOnQuote()
         );
     }
@@ -2876,10 +2900,12 @@ class AgentContractTest extends TestCase
         $taxCalculation = $this->createMock(TaxCalculationInterface::class);
         $taxCalculation->method('calculateTax')->willReturnCallback(function (QuoteDetailsInterface $details) {
             $this->taxRequests[] = $details;
-            $unit = (float) $details->getItems()[0]->getUnitPrice();
+            $item = $details->getItems()[0];
+            $unit = (float) $item->getUnitPrice();
+            $net = $item->getIsTaxIncluded() ? round($unit / 1.21, 2) : $unit;
             $taxed = $this->createMock(TaxDetailsItemInterface::class);
-            $taxed->method('getPrice')->willReturn($unit);
-            $taxed->method('getPriceInclTax')->willReturn(round($unit * 1.21, 2));
+            $taxed->method('getPrice')->willReturn($net);
+            $taxed->method('getPriceInclTax')->willReturn(round($net * 1.21, 2));
             $result = $this->createMock(TaxDetailsInterface::class);
             $result->method('getItems')->willReturn(['feed' => $taxed]);
 
@@ -2888,6 +2914,8 @@ class AgentContractTest extends TestCase
         $taxConfig = $this->createMock(TaxConfig::class);
         $taxConfig->method('needPriceConversion')->willReturnCallback(fn () => $this->displaysTax);
         $taxConfig->method('priceIncludesTax')->willReturn(false);
+        $taxConfig->method('shippingPriceIncludesTax')->willReturnCallback(fn () => $this->shippingIncludesTax);
+        $taxConfig->method('getShippingTaxClass')->willReturn(4);
         $taxConfig->method('getPriceDisplayType')->willReturn(TaxConfig::DISPLAY_TYPE_INCLUDING_TAX);
         $guests = $this->createMock(GroupInterface::class);
         $guests->method('getTaxClassId')->willReturn(3);

@@ -26,7 +26,6 @@ use Magento\Quote\Model\Quote\Item;
 use Magento\Quote\Model\QuoteFactory;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
-use Magento\Tax\Helper\Data as TaxHelper;
 use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
 
 /**
@@ -62,9 +61,9 @@ class AgentCatalog
     private StoreManagerInterface $storeManager;
 
     /**
-     * @var TaxHelper
+     * @var GuestPrice
      */
-    private TaxHelper $taxHelper;
+    private GuestPrice $guestPrice;
 
     /**
      * @var SetExpressAddressesOnQuote
@@ -76,7 +75,7 @@ class AgentCatalog
      * @param ProductRepositoryInterface $productRepository
      * @param Configurable $configurable
      * @param StoreManagerInterface $storeManager
-     * @param TaxHelper $taxHelper
+     * @param GuestPrice $guestPrice
      * @param SetExpressAddressesOnQuote $setAddresses
      */
     public function __construct(
@@ -84,14 +83,14 @@ class AgentCatalog
         ProductRepositoryInterface $productRepository,
         Configurable $configurable,
         StoreManagerInterface $storeManager,
-        TaxHelper $taxHelper,
+        GuestPrice $guestPrice,
         SetExpressAddressesOnQuote $setAddresses
     ) {
         $this->quoteFactory = $quoteFactory;
         $this->productRepository = $productRepository;
         $this->configurable = $configurable;
         $this->storeManager = $storeManager;
-        $this->taxHelper = $taxHelper;
+        $this->guestPrice = $guestPrice;
         $this->setAddresses = $setAddresses;
     }
 
@@ -149,7 +148,7 @@ class AgentCatalog
             if (!$cart->isVirtual() && $shipTo !== '') {
                 $options = self::isRefusedAddress($cart, $request['shippingAddress'])
                     ? []
-                    : $this->collectShippingOptions($cart);
+                    : $this->collectShippingOptions($cart, $storeId);
                 if ($options === []) {
                     $messages[] = ['code' => 'no_shipping'];
                 } elseif ($selected !== null && in_array($selected, array_column($options, 'id'), true)) {
@@ -443,9 +442,10 @@ class AgentCatalog
      * weight and value: a rate request before them prices an empty package.
      *
      * @param Quote $quote
+     * @param int $storeId
      * @return array
      */
-    private function collectShippingOptions(Quote $quote): array
+    private function collectShippingOptions(Quote $quote, int $storeId): array
     {
         $shippingAddress = $quote->getShippingAddress();
         $shippingAddress->setCollectShippingRates(true);
@@ -459,7 +459,7 @@ class AgentCatalog
                     'id' => (string) $rate->getCode(),
                     'title' => $title !== '' ? $title : (string) $rate->getCode(),
                     'amount' => self::cents(
-                        (float) $this->taxHelper->getShippingPrice((float) $rate->getPrice(), false, $shippingAddress)
+                        $this->guestPrice->shippingNet((float) $rate->getPrice(), $quote, $storeId)
                     ),
                 ];
             }
