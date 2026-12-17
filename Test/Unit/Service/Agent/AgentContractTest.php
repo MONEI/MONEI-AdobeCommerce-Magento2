@@ -884,13 +884,13 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract "Replay and orderPaid", tests 12 and 25. Bug: a PENDING callback's processing state reads as paid, a
-     * second payment reads as completed while another payment paid the order, or an order paid by hand raises a
-     * false `unpaid_order` alarm.
+     * Contract "Replay and orderPaid", tests 12, 25 and 27 (the `orderPaid: false` replay example). Bug: a PENDING
+     * callback's processing state reads as paid, a second payment reads as completed while another payment paid the
+     * order (also after MONEI paid that payment out), or an order paid by hand raises a false `unpaid_order` alarm.
      *
      * @dataProvider paidStates
      */
-    public function testOrderPaidFollowsTheReplayRule(array $order, ?string $record, bool $expected): void
+    public function testOrderPaidFollowsTheReplayRule(array $order, ?string $record, string $status, bool $expected): void
     {
         $placed = $this->storeAttempt(
             1,
@@ -901,19 +901,24 @@ class AgentContractTest extends TestCase
         );
         if ($record !== null) {
             $placed->pay($record);
+            $placed->getPayment()->setAdditionalInformation('monei_payment_status', $status);
         }
 
         $answer = $this->handler()->order($this->orderRequest(), 1, 'test', true);
 
-        $this->assertSame($expected, $answer['orderPaid']);
+        $this->assertSame(
+            $expected ? str_replace('false', 'true', self::UNPAID_1234) : self::UNPAID_1234,
+            self::encode($answer)
+        );
     }
 
     public function paidStates(): array
     {
         return [
-            'a PENDING callback set processing, nothing paid' => [['state' => 'processing'], null, false],
-            'another payment paid the order' => [[], 'pay_other', false],
-            'paid by hand, no payment recorded' => [['state' => 'processing', 'base_total_paid' => 30.25], null, true],
+            'a PENDING callback set processing, nothing paid' => [['state' => 'processing'], null, '', false],
+            'another payment paid the order' => [[], 'pay_other', 'SUCCEEDED', false],
+            'another payment paid the order, then MONEI paid it out' => [[], 'pay_other', 'PAID_OUT', false],
+            'paid by hand, no payment recorded' => [['state' => 'processing', 'base_total_paid' => 30.25], null, '', true],
         ];
     }
 
@@ -1023,6 +1028,7 @@ class AgentContractTest extends TestCase
             'closed, but its payment fetch fails' => [['closed' => true, 'fetch' => 'throws']],
             'every earlier attempt is blocked, also past 600 s' => [['state' => 'creating', 'blocked' => true, 'age' => 700]],
             'its order is on hold, though its payment failed' => [['fetch' => 'FAILED', 'order' => ['state' => 'holded']]],
+            'no payment past 600 s, its order on hold' => [['state' => 'creating', 'age' => 600, 'order' => ['state' => 'holded']]],
             'Magento cannot cancel its order' => [['fetch' => 'FAILED', 'refusesCancel' => true]],
             'the merchant cancelled it while its create is open' => [
                 ['state' => 'creating', 'age' => 599, 'order' => ['state' => 'canceled']],
@@ -1105,6 +1111,90 @@ class AgentContractTest extends TestCase
         $answer = $handler->order($this->orderRequest(), 1, 'test', true);
 
         $this->assertSame('{"error":"unknown","orderRef":"1234"}', self::encode($answer));
+    }
+
+    /**
+     * Contract test 26 and "Closed attempt" (v1.2.1). Attempt 1 has a card PENDING payment with `nextAction` CONFIRM,
+     * so attempt 2 closes attempt 1. Attempt 2 sends no create, gets `create_failed`, or has no known payment at the
+     * 600 s cutoff. The payment of attempt 1 then moves to a challenge: attempt 3 answers `pending_processing` with
+     * attempt 1's `orderRef`. When that payment fails, attempt 3 places a new order, and attempt 2's order does not
+     * stay open. Bug: each attempt has its own `orderRef`, so MONEI's duplicate check never sees the older payment,
+     * and a second payment starts while the buyer can still pay the first.
+     *
+     * @dataProvider attemptsWithNoPayment
+     */
+    public function testAnAttemptWithNoPaymentCannotHideAnOpenPaymentBeforeIt(
+        array $change,
+        array $outcomes,
+        int $wait,
+        ?string $secondOrderState,
+        array $createdFor
+    ): void {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'PENDING', 'CONFIRM');
+        $this->createOutcomes = $outcomes;
+        $handler->order($this->orderRequest(['attempt' => 2] + $change), 1, 'test', true);
+        $this->now += $wait;
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'PENDING', 'CHALLENGE');
+        $third = ['attempt' => 3, 'submitBefore' => $this->now + 300];
+
+        $open = $handler->order($this->orderRequest($third), 1, 'test', true);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'FAILED');
+        $this->createOutcomes = [$this->payment(self::OTHER_PAYMENT_ID)];
+        $failed = $handler->order($this->orderRequest($third), 1, 'test', true);
+
+        $this->assertSame('{"error":"pending_processing","orderRef":"1234"}', self::encode($open));
+        $this->assertSame([self::OTHER_PAYMENT_ID, '1236'], [$failed['paymentId'] ?? null, $failed['orderRef']]);
+        $this->assertSame($createdFor, array_column($this->creates, 'orderId'));
+        $this->assertSame($secondOrderState, $this->orderByRef('1235')?->getState());
+    }
+
+    public function attemptsWithNoPayment(): array
+    {
+        return [
+            'attempt 2 sent no create' => [['submitBefore' => self::T], [], 0, null, ['1234', '1236']],
+            'attempt 2 got create_failed' => [
+                [],
+                [new ApiException('[429] Too Many Requests', 429, [], '')],
+                0,
+                'canceled',
+                ['1234', '1235', '1236'],
+            ],
+            'attempt 2 has no known payment at 600 s' => [
+                [],
+                [new ApiException('cURL error 28: timed out', 0)],
+                600,
+                'canceled',
+                ['1234', '1235', '1236'],
+            ],
+        ];
+    }
+
+    /**
+     * Contract test 26 and "Closed attempt" (v1.2.1): attempt 1 sends no create and attempt 2's create gets a
+     * duplicate refusal. No earlier attempt with a payment is left, and a skipped one is `blocked`: attempt 3 answers
+     * `pending_processing` with the `blocked` attempt's `orderRef`. Bug: the shop starts a new payment while MONEI
+     * holds a payment for attempt 2's order that the shop has no record of.
+     */
+    public function testABlockedAttemptAfterOneWithNoPaymentKeepsNewAttemptsWaiting(): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(['submitBefore' => self::T]), 1, 'test', true);
+        $this->createOutcomes = [new ApiException(
+            '[400] Bad Request',
+            400,
+            [],
+            '{"status":"BadRequestError","statusCode":400,"message":"Order 1235 is pending processing"}'
+        )];
+        $handler->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+
+        $answer = $handler->order($this->orderRequest(['attempt' => 3]), 1, 'test', true);
+
+        $this->assertSame('{"error":"pending_processing","orderRef":"1235"}', self::encode($answer));
+        $this->assertSame(['1235'], array_column($this->creates, 'orderId'));
     }
 
     /**
@@ -1223,10 +1313,12 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract tests 23 and 28, order rule 7. JPY and JOD, then a gateway that is off or refuses the cart, are
-     * refused before any reservation, order or create; turning off only Bizum leaves card sales working. Bug: a JPY
-     * payment charges an amount the buyer did not accept, a swapped gateway check refuses every sale, or a refused
-     * attempt leaves a reserved row.
+     * Contract tests 23 and 28, order rule 7. JPY and JOD, a shop currency outside the 7 supported ones, then a gateway
+     * that is off or refuses the cart, are refused before any reservation, order or create, also past `submitBefore`;
+     * turning off only Bizum leaves card sales working. Bug: a JPY payment charges an amount the buyer did not accept,
+     * a shop that changed to JPY saves an order on the deadline path, a shop in a currency MONEI refuses answers
+     * `method_unavailable` instead of `total_changed`, a swapped gateway check refuses every sale, or a refused attempt
+     * leaves a reserved row.
      *
      * @dataProvider currencyAndGatewayRefusals
      */
@@ -1257,7 +1349,16 @@ class AgentContractTest extends TestCase
         return [
             'a JPY request' => [['currency' => 'JPY'], [], '{"error":"total_changed"}'],
             'a JOD request' => [['currency' => 'JOD'], [], '{"error":"total_changed"}'],
-            'a JPY shop' => [[], ['base' => 'JPY'], '{"error":"total_changed"}'],
+            'an EUR order in a JPY shop, past submitBefore' => [
+                ['submitBefore' => self::T],
+                ['base' => 'JPY'],
+                '{"error":"total_changed"}',
+            ],
+            'a NOK shop with the card gateway off' => [
+                [],
+                ['base' => 'NOK', 'gateways' => ['card' => '0', 'bizum' => '1']],
+                '{"error":"total_changed"}',
+            ],
             'card gateway off' => [[], ['gateways' => ['card' => '0', 'bizum' => '1']], $unavailable],
             'Bizum gateway off' => [$bizum, ['gateways' => ['card' => '1', 'bizum' => '0']], $unavailable],
             'the card gateway refuses this cart' => [[], ['refused' => ['monei_card']], $unavailable],

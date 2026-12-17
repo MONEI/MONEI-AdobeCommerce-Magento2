@@ -42,10 +42,10 @@ use RuntimeException;
 use Throwable;
 
 /**
- * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout (contract v1.2).
+ * Answers `agent.order`: one guest order and one MONEI payment per attempt of an AgentCheckout (contract v1.2.1).
  *
- * Each attempt places a new order. A new attempt starts only when the latest earlier attempt is closed, and it
- * cancels that attempt's order first. The verified payment callback settles an agent order (onPayment), and a cron
+ * Each attempt places a new order. A new attempt starts only when the earlier attempt that the contract's "Closed
+ * attempt" selects is closed, and it cancels the orders of that attempt and of the skipped attempts first. The verified payment callback settles an agent order (onPayment), and a cron
  * cancels the orders that hold stock with no payment (cleanUp). The design is the "Attempt state × event table" of
  * the Magento agent seller plan (Task 10). Locks: the checkout lock, then the order lock, never the reverse.
  */
@@ -69,8 +69,8 @@ class AgentOrder
 
     private const FAILED = ['FAILED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'PARTIALLY_REFUNDED'];
 
-    /** v1.2 refuses these by name: the unit of their MONEI amounts is not settled */
-    private const REFUSED_CURRENCIES = ['JPY', 'JOD'];
+    /** MONEI's currencies without JPY and JOD, whose amount unit is not settled */
+    private const SUPPORTED_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'SEK', 'DKK', 'PLN'];
 
     /** How a row's attempt counts for the next attempt */
     private const PAID_ATTEMPT = 'paid';
@@ -426,9 +426,23 @@ class AgentOrder
             }
         }
 
-        $earlier = array_filter($rows, static fn (array $row): bool => $row['attempt'] < $attempt);
-        $open = array_filter($earlier, static fn (array $row): bool => !self::isBlocked($row));
-        $latest = $open === [] ? null : $open[max(array_keys($open))];
+        // Contract "Closed attempt": a `blocked` row, or a row with no payment, says nothing about the rows before it.
+        $skipped = [];
+        $blocked = null;
+        $latest = null;
+        foreach (array_reverse($rows) as $row) {
+            if ($row['attempt'] >= $attempt) {
+                continue;
+            }
+            if (self::isBlocked($row)) {
+                $blocked = $blocked ?? $row;
+            } elseif ($this->hasNoPayment($row)) {
+                $skipped[] = $row;
+            } else {
+                $latest = $row;
+                break;
+            }
+        }
         $payment = $latest !== null ? $this->fetchPayment($latest) : null;
         $class = $latest !== null ? $this->classify($latest, $payment) : null;
         foreach (array_reverse($rows, true) as $number => $row) {
@@ -440,14 +454,12 @@ class AgentOrder
         if ($own !== null) {
             return $this->prepareRetry($request, $storeId, $own, $orders[$attempt]);
         }
-        if ($earlier !== [] && $latest === null) {
-            return self::refusal('pending_processing', $earlier[max(array_keys($earlier))]['increment_id']);
+        if ($latest === null && $blocked !== null) {
+            return self::refusal('pending_processing', $blocked['increment_id']);
         }
-        if ($latest !== null) {
-            $answer = $this->closeEarlier($latest, $class, $orders[$latest['attempt']]);
-            if ($answer !== null) {
-                return $answer;
-            }
+        $answer = $this->closeEarlier($skipped, $latest, $class, $orders);
+        if ($answer !== null) {
+            return $answer;
         }
 
         $answer = $this->refuseCurrencyOrMethod($request, $storeId);
@@ -459,41 +471,55 @@ class AgentOrder
     }
 
     /**
-     * Decide whether the latest earlier attempt lets a new attempt start, and close it when it does
+     * Decide whether the earlier rows let a new attempt start, and close them and cancel their orders when they do
      *
-     * @param array $row The latest earlier row that is not `blocked`
-     * @param string $class
-     * @param Order|null $order
+     * @param array[] $skipped The earlier rows with no payment after $latest, latest first
+     * @param array|null $latest The earlier row that "Closed attempt" selects
+     * @param string|null $class The class of $latest
+     * @param array<int, Order|null> $orders The order of each row, by attempt
      * @return array|null An answer, or null to place the new order
-     * @throws RuntimeException The order lock of its order is busy
+     * @throws RuntimeException The order lock of an order to cancel is busy
      */
-    private function closeEarlier(array $row, string $class, ?Order $order): ?array
+    private function closeEarlier(array $skipped, ?array $latest, ?string $class, array $orders): ?array
     {
-        $orderRef = $row['increment_id'];
-        if ($class === self::PAID_ATTEMPT) {
-            return self::refusal('already_paid', $orderRef);
+        if ($latest !== null && $class === self::PAID_ATTEMPT) {
+            return self::refusal('already_paid', $latest['increment_id']);
         }
-        if ($order !== null && $order->getState() === Order::STATE_HOLDED) {
-            return self::refusal('pending_processing', $orderRef);
+        $walked = $latest === null ? $skipped : array_merge($skipped, [$latest]);
+        foreach ($walked as $row) {
+            $order = $orders[$row['attempt']];
+            if ($order !== null && $order->getState() === Order::STATE_HOLDED) {
+                return self::refusal('pending_processing', $row['increment_id']);
+            }
         }
-        if ($class === self::OPEN_ATTEMPT) {
-            return self::refusal('pending_processing', $orderRef);
+        if ($latest !== null && $class === self::OPEN_ATTEMPT) {
+            return self::refusal('pending_processing', $latest['increment_id']);
         }
-        // A cancel the module did not make, while the payment did not fail: the merchant cancelled the order.
-        if ($order !== null && $order->getState() === Order::STATE_CANCELED
-            && empty($row['result']['closed']) && $class !== self::FAILED_ATTEMPT) {
-            return self::createFailed('order_cancelled');
+        foreach ($walked as $row) {
+            $order = $orders[$row['attempt']];
+            $isFailed = $class === self::FAILED_ATTEMPT && $row['attempt'] === $latest['attempt'];
+            // A cancel the module did not make, while the payment did not fail: the merchant cancelled the order.
+            if ($order !== null && $order->getState() === Order::STATE_CANCELED
+                && empty($row['result']['closed']) && !$isFailed) {
+                return self::createFailed('order_cancelled');
+            }
         }
 
-        if (empty($row['result']['closed'])) {
-            $this->close($row, isset($row['result']['paymentId']) ? null : self::refusal('unknown', $orderRef));
-        }
-        $outcome = $this->cancelOrder($row, (int) $row['store_id']);
-        if ($outcome === self::CANCEL_BUSY) {
-            throw new RuntimeException('The order lock of the earlier agent order is busy.');
+        foreach ($walked as $row) {
+            $orderRef = $row['increment_id'];
+            if (empty($row['result']['closed'])) {
+                $this->close($row, isset($row['result']['paymentId']) ? null : self::refusal('unknown', $orderRef));
+            }
+            $outcome = $this->cancelOrder($row, (int) $row['store_id']);
+            if ($outcome === self::CANCEL_BUSY) {
+                throw new RuntimeException('The order lock of an earlier agent order is busy.');
+            }
+            if ($outcome === self::CANCEL_REFUSED) {
+                return self::refusal('pending_processing', $orderRef);
+            }
         }
 
-        return $outcome === self::CANCEL_REFUSED ? self::refusal('pending_processing', $orderRef) : null;
+        return null;
     }
 
     /**
@@ -547,7 +573,7 @@ class AgentOrder
     }
 
     /**
-     * Refuse a currency that v1.2 does not support, then an instrument whose gateway is off
+     * Refuse a request or shop currency that v1.2.1 does not support, then an instrument whose gateway is off
      *
      * @param array $request
      * @param int $storeId
@@ -556,8 +582,8 @@ class AgentOrder
     private function refuseCurrencyOrMethod(array $request, int $storeId): ?array
     {
         $base = (string) $this->storeManager->getStore($storeId)->getBaseCurrencyCode();
-        if (in_array($request['currency'], self::REFUSED_CURRENCIES, true)
-            || in_array($base, self::REFUSED_CURRENCIES, true)) {
+        if (!in_array($request['currency'], self::SUPPORTED_CURRENCIES, true)
+            || !in_array($base, self::SUPPORTED_CURRENCIES, true)) {
             return ['error' => 'total_changed'];
         }
         $isEnabled = isset($request['bizumPhone'])
@@ -804,15 +830,33 @@ class AgentOrder
             if (in_array($payment['status'], self::FAILED, true)) {
                 return self::FAILED_ATTEMPT;
             }
-            // An unconfirmed card payment cannot charge the buyer: MONEI lets a new payment replace it.
-            return !empty($result['closed']) || ($payment['status'] === 'PENDING' && $payment['isConfirmable'])
+            // An unconfirmed card payment cannot charge the buyer: MONEI lets a new payment replace it. The close mark
+            // does not decide: a payment the module closed as unconfirmed can still move to a challenge.
+            return $payment['status'] === 'PENDING' && $payment['isConfirmable']
                 ? self::CLOSED_ATTEMPT
                 : self::OPEN_ATTEMPT;
         }
 
-        return !empty($result['closed']) || $this->now() >= $row['started_at'] + self::CLOSE_AFTER
-            ? self::CLOSED_ATTEMPT
-            : self::OPEN_ATTEMPT;
+        return $this->hasNoPayment($row) ? self::CLOSED_ATTEMPT : self::OPEN_ATTEMPT;
+    }
+
+    /**
+     * Check a row has no payment (contract "Closed attempt"): it sent no create, its create got `create_failed`, or
+     * it has no known payment past the 600 s cutoff
+     *
+     * Every row with no payment ID that the module closed is one of these. A `blocked` row is never closed by time.
+     *
+     * @param array $row
+     * @return bool
+     */
+    private function hasNoPayment(array $row): bool
+    {
+        if (isset($row['result']['paymentId'])) {
+            return false;
+        }
+
+        return !empty($row['result']['closed'])
+            || (!self::isBlocked($row) && $this->now() >= $row['started_at'] + self::CLOSE_AFTER);
     }
 
     /**
@@ -1380,8 +1424,8 @@ class AgentOrder
     /**
      * Check an order is paid by a payment (contract "Replay and orderPaid")
      *
-     * The order's succeeded-payment record is its MONEI payment ID while its stored status is SUCCEEDED. A paid
-     * order with no record was paid by hand, and counts for every payment.
+     * The order's succeeded-payment record is its MONEI payment ID while its stored status is SUCCEEDED, or PAID_OUT
+     * after it. A paid order with no record was paid by hand, and counts for every payment.
      *
      * @param Order $order
      * @param string $paymentId
@@ -1394,7 +1438,7 @@ class AgentOrder
         }
         $payment = $order->getPayment();
         $status = $payment ? $payment->getAdditionalInformation(PaymentInfoInterface::PAYMENT_STATUS) : null;
-        $record = $status === 'SUCCEEDED'
+        $record = in_array($status, ['SUCCEEDED', 'PAID_OUT'], true)
             ? (string) $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID)
             : '';
 
