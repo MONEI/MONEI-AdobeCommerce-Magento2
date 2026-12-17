@@ -1198,6 +1198,49 @@ class AgentContractTest extends TestCase
     }
 
     /**
+     * Contract "Closed attempt" and order rule 7 (v1.2.1): the resubmit of a `blocked` attempt retries its create only
+     * when the earlier attempt that the walk selects is closed. Attempt 1's card PENDING payment with `nextAction`
+     * CONFIRM lets attempt 2 start; attempt 2 gets a duplicate refusal; attempt 1's payment then moves to a challenge
+     * or succeeds before its callback. The resubmit of attempt 2 answers `pending_processing` or `already_paid` with
+     * attempt 1's `orderRef`, and retries only after that payment fails. Bug: the retry starts a second payment while
+     * the buyer can still pay, or has paid, the first.
+     *
+     * @dataProvider earlierPaymentsOfABlockedRetry
+     */
+    public function testABlockedRetryWaitsWhileAnEarlierPaymentIsOpen(string $status, ?string $next, string $expected): void
+    {
+        $this->sellTheTShirt();
+        $handler = $this->handler();
+        $handler->order($this->orderRequest(), 1, 'test', true);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'PENDING', 'CONFIRM');
+        $this->createOutcomes = [new ApiException(
+            '[400] Bad Request',
+            400,
+            [],
+            '{"status":"BadRequestError","statusCode":400,"message":"Order 1235 is pending processing"}'
+        )];
+        $handler->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, $status, $next);
+
+        $open = $handler->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+        $this->fetched[self::PAYMENT_ID] = $this->payment(self::PAYMENT_ID, 'FAILED');
+        $this->createOutcomes = [$this->payment(self::OTHER_PAYMENT_ID)];
+        $failed = $handler->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+
+        $this->assertSame($expected, self::encode($open));
+        $this->assertSame([self::OTHER_PAYMENT_ID, '1235'], [$failed['paymentId'] ?? null, $failed['orderRef']]);
+        $this->assertSame(['1234', '1235', '1235'], array_column($this->creates, 'orderId'));
+    }
+
+    public function earlierPaymentsOfABlockedRetry(): array
+    {
+        return [
+            'a challenge' => ['PENDING', 'CHALLENGE', '{"error":"pending_processing","orderRef":"1234"}'],
+            'SUCCEEDED, its callback not yet in' => ['SUCCEEDED', null, '{"error":"already_paid","orderRef":"1234"}'],
+        ];
+    }
+
+    /**
      * Contract tests 9 and 22, plan table 2 (2.4, 2.7). A paid earlier attempt answers `already_paid` with the paid
      * `orderRef`, also when the merchant cancelled its order. Bug: an authorized or paid-out sale appears unpaid and
      * the buyer pays twice.

@@ -452,6 +452,14 @@ class AgentOrder
             }
         }
         if ($own !== null) {
+            // A retry is no new attempt: it closes and cancels nothing, but it waits for an open earlier payment too.
+            if ($latest !== null && $class === self::PAID_ATTEMPT) {
+                return self::refusal('already_paid', $latest['increment_id']);
+            }
+            if ($latest !== null && $class === self::OPEN_ATTEMPT) {
+                return self::refusal('pending_processing', $latest['increment_id']);
+            }
+
             return $this->prepareRetry($request, $storeId, $own, $orders[$attempt]);
         }
         if ($latest === null && $blocked !== null) {
