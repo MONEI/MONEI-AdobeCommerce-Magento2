@@ -1447,6 +1447,8 @@ class AgentContractTest extends TestCase
         return [
             'a JPY request' => [['currency' => 'JPY'], [], '{"error":"total_changed"}'],
             'a JOD request' => [['currency' => 'JOD'], [], '{"error":"total_changed"}'],
+            'a JPY order in a JPY shop' => [['currency' => 'JPY'], ['base' => 'JPY'], '{"error":"total_changed"}'],
+            'a JOD order in a JOD shop' => [['currency' => 'JOD'], ['base' => 'JOD'], '{"error":"total_changed"}'],
             'an EUR order in a JPY shop, past submitBefore' => [
                 ['submitBefore' => self::T],
                 ['base' => 'JPY'],
