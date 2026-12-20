@@ -614,6 +614,36 @@ class AgentRegistrationTest extends TestCase
     }
 
     /**
+     * Bug: a scope registers a storefront while another scope's deregister of it is in flight. MONEI can apply the
+     * deregister last, which disables the new registration while the shop still counts it as enabled.
+     */
+    public function testAScopeThatRegistersWhileAnotherDeregistersTheSameStorefrontWaits(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_default', 'mksec_default');
+        $this->register('default', 0, 'test', '');
+        $this->connect('websites', 1, 'test', 'mk_test_w1', 'mksec_w1');
+        $this->db->rows['websites/1/' . self::TOGGLE] = '1';
+        $registration = $this->registration();
+        $moneiAnswer = $this->monei(200);
+        $this->server = function (array $request) use ($registration, $moneiAnswer): array {
+            if ($request['method'] === 'PUT') {
+                $this->server = $moneiAnswer;
+                $registration->saveToggle('websites', 1);
+            }
+
+            return $moneiAnswer($request);
+        };
+
+        $registration->disconnect('default', 0, ['live' => '', 'test' => 'mk_test_default']);
+
+        $this->assertSame(['mk_test_default'], $this->authorizations());
+        $this->assertSame(
+            ['scope' => 'websites', 'scopeId' => 1, 'mode' => 'test', 'pending' => true, 'httpStatus' => 0],
+            $registration->state('websites', 1, 'test')
+        );
+    }
+
+    /**
      * Bug: two scopes with the same storefront fight over one AgentShop: each register moves it to its own key.
      */
     public function testASecondRegistrationWithTheSameHostPrefixAndModeIsRefused(): void

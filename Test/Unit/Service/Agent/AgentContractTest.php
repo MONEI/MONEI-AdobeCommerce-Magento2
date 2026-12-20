@@ -418,7 +418,8 @@ class AgentContractTest extends TestCase
     /**
      * Contract "Non-200 answers": an order while not selling or in another mode is 200 `{"error":"mode"}`. Bug:
      * MONEI gets a non-200 and retries an order that the shop refuses, a failed deregister that left the
-     * registration enabled lets an order through while the toggle is off, or a payment starts in the wrong mode.
+     * registration enabled lets an order through while the toggle is off, or a payment starts in the wrong mode or
+     * with another key than the registered scope's.
      *
      * @dataProvider notSelling
      */
@@ -426,7 +427,8 @@ class AgentContractTest extends TestCase
         array $state,
         string $toggle,
         string $mode,
-        ?string $paymentMode = null
+        ?string $paymentMode = null,
+        array $cachedConfig = []
     ): void {
         $code = 'monei_agent_registration_default_0_test';
         $this->flags->set($code, $state + $this->flags->get($code));
@@ -437,6 +439,7 @@ class AgentContractTest extends TestCase
         $this->db->rows['default/0/payment/monei/agent_enabled'] = $toggle;
         $this->db->rows['default/0/payment/monei/mode'] = $mode;
         $this->cachedConfig['default/0/payment/monei/mode'] = $paymentMode ?? $mode;
+        $this->cachedConfig = $cachedConfig + $this->cachedConfig;
         $routes = new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
@@ -461,6 +464,14 @@ class AgentContractTest extends TestCase
             'store view in live mode' => [[], '1', '2'],
             // The payment takes its key from the config cache, which reads env.php and config.php too.
             'live mode locked in env.php over a test row' => [[], '1', '1', '2'],
+            // The website's own key, refused as a duplicate registration, is what the store view's payment uses.
+            'a website key over the registered default key' => [
+                [],
+                '1',
+                '1',
+                null,
+                ['store/1/payment/monei/test_api_key' => 'mk_test_website'],
+            ],
         ];
     }
 
@@ -1443,6 +1454,36 @@ class AgentContractTest extends TestCase
         $this->assertSame('{"error":"already_paid","orderRef":"1234"}', self::encode($next));
         $this->assertSame(str_replace('false', 'true', self::UNPAID_1234), self::encode($replay));
         $this->assertSame(0, count($this->creates));
+    }
+
+    /**
+     * Contract test 12. The late callback of an attempt with no known payment pays its order while the next attempt
+     * waits for that order's lock to cancel it. The next attempt answers `already_paid`. Bug: the cancel skips the
+     * paid order but the next attempt reads it as cancelled, and creates a second payment.
+     */
+    public function testAnEarlierOrderPaidWhileItsCancelWaitsAnswersAlreadyPaid(): void
+    {
+        $this->sellTheTShirt();
+        $order = $this->storeEarlier(['state' => 'creating', 'age' => 600]);
+        $this->locks->onLock = function (string $name) use ($order) {
+            if ($name === 'order_1234') {
+                $this->locks->onLock = null;
+                $this->attempts()->linkPayment('ucs_contract_test', 1, [
+                    'paymentId' => self::PAYMENT_ID,
+                    'amount' => 3025,
+                    'currency' => 'EUR',
+                ]);
+                $order->pay(self::PAYMENT_ID);
+            }
+
+            return null;
+        };
+
+        $answer = $this->handler()->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+
+        $this->assertSame('{"error":"already_paid","orderRef":"1234"}', self::encode($answer));
+        $this->assertSame([0, 0], [$this->submits, count($this->creates)]);
+        $this->assertSame('processing', $order->getState());
     }
 
     /**

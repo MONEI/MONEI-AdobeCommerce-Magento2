@@ -1014,6 +1014,44 @@ class PaymentProcessorAdditionalTest extends TestCase
     }
 
     /**
+     * Bug: the invoice save commits the restored order, then the order save fails. A retry sees a paid order and
+     * does not restore it, so the stock that the cancel released is never taken back and the shop sells it again.
+     */
+    public function testAFailedOrderSaveAfterTheInvoiceStillTakesTheStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturn(3.0);
+        $this->invoiceService->method('processInvoice')->willReturn($this->createMock(Invoice::class));
+        $this->orderRepository->method('save')->willThrowException(new \RuntimeException('Deadlock found'));
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false);
+
+        $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
+    }
+
+    /**
+     * Bug: with no invoice, the order save is what commits the restore. When it fails, the order stays cancelled
+     * and the retry restores it again; stock taken before the save is taken a second time.
+     */
+    public function testAFailedOrderSaveWithNoInvoiceTakesNoStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+        $this->orderRepository->method('save')->willThrowException(new \RuntimeException('Deadlock found'));
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false);
+    }
+
+    /**
      * Process a SUCCEEDED payment of 30.00 EUR for order 000000001 (entity 42, website 1), cancelled with its two
      * items: 2 x SKU-1 (product 10) and 1 x SKU-2 (product 11). Unless cancelled by Magento, the order has only the
      * canceled state: no item has a cancelled quantity. With a configurable item, SKU-1 is a configurable parent
@@ -1023,7 +1061,8 @@ class PaymentProcessorAdditionalTest extends TestCase
      */
     private function processSucceededPaymentForCancelledOrder(
         bool $isCancelledByMagento = true,
-        bool $hasConfigurable = false
+        bool $hasConfigurable = false,
+        bool $succeeds = true
     ): array {
         $state = Order::STATE_CANCELED;
         $comments = [];
@@ -1092,7 +1131,7 @@ class PaymentProcessorAdditionalTest extends TestCase
 
         $result = $this->paymentProcessor->process('000000001', 'pay_1', ['id' => 'pay_1']);
 
-        $this->assertTrue($result->isSuccessful());
+        $this->assertSame($succeeds, $result->isSuccessful());
 
         return $comments;
     }

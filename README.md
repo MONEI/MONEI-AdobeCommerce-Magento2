@@ -189,5 +189,6 @@ For example, `https://shop.example/default/monei-agent-feed.jsonl.gz` when the s
 - **Unpaid orders.** The cleanup cron job runs every hour, so an unpaid agent order can hold its stock for up to 25 hours. The job checks attempts of the last 7 days only. If cron stops for longer, cancel the old unpaid agent orders by hand.
 - **Feed build.** The store builds the feed in the request that asks for it, at most once a minute. On a large catalog this request is slow. If the build takes longer than the PHP time limit, the store cannot serve the feed.
 - **Settings in env.php.** Set the mode, **Sell through AI agents** and the API keys in the admin. The module reads them from the database. If `env.php` or `config.php` sets another mode than the database, the store refuses agent orders.
+- **API keys of a lower scope.** A website or a store view can have its own API keys and the same storefront URL as a parent scope that sells through agents. Then the store refuses agent orders on that storefront. Use one set of API keys for each storefront.
 - **Disconnect of a website or store view.** After **Disconnect** at a website or a store view, that scope does not sell through agents, also when a parent scope sells. To sell there again, connect that scope again.
 - **OpenAI.** OpenAI has not yet confirmed the feed format and URL. OpenAI's standard upload targets the US.

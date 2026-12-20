@@ -405,9 +405,17 @@ class AgentRegistration
         // its key from the config cache, so a mode locked in env.php or config.php that differs from the committed
         // row would charge in the other mode.
         $paymentMode = $this->scopeConfig->getValue(ModuleConfig::MODE, ScopeInterface::SCOPE_STORE, $storeId);
+        // A store view below the registered scope can have its own key, which can charge another MONEI account.
+        $keyPath = ConnectService::path($mode, 'api_key');
+        $paymentKey = (string) $this->scopeConfig->getValue($keyPath, ScopeInterface::SCOPE_STORE, $storeId);
         $enabled = !empty($registration['enabled'])
             && $this->isToggleOn(ScopeInterface::SCOPE_STORES, $storeId)
-            && self::modeName($paymentMode) === $mode;
+            && self::modeName($paymentMode) === $mode
+            && $paymentKey === (string) $this->committed(
+                $keyPath,
+                (string) $registration['scope'],
+                (int) $registration['scopeId']
+            );
 
         return ['mode' => $mode, 'registration' => $registration, 'enabled' => $enabled];
     }
@@ -529,7 +537,7 @@ class AgentRegistration
             return;
         }
         // Two scopes can share one storefront: one's duplicate check must not run while the other registers.
-        $shopLock = 'monei_agent_shop_' . hash('sha256', $mode . ' ' . self::storefrontUrl($target));
+        $shopLock = self::shopLock($mode, $target);
         $locked = $this->withLock($shopLock, function () use ($scope, $scopeId, $mode, $state, $key, $secret, $target) {
             $duplicateOf = $this->duplicateOf($scope, $scopeId, $mode, $target);
             if ($duplicateOf !== null) {
@@ -654,36 +662,74 @@ class AgentRegistration
         $advertised = null;
         $work = function () use ($scope, $scopeId, $mode, $key, $reconnect, &$advertised) {
             $state = $this->state($scope, $scopeId, $mode);
-            $this->flags->delete($this->flagCode($scope, $scopeId, $mode));
-            if ($reconnect) {
-                $this->save($scope, $scopeId, $mode, ['reconnect' => true]);
-            }
             if (!$this->mayBeRegistered($state)) {
+                $this->forget($scope, $scopeId, $mode, $reconnect);
                 return;
             }
-            $prefix = $state['installPrefix'] ?? ($this->target($scope, $scopeId)['installPrefix'] ?? null);
-            $result = $key === '' || $prefix === null
-                ? ['status' => 401, 'body' => []]
-                : $this->put($key, $prefix, false);
-            if (!$this->isApplied($result, false)) {
-                $this->logger->error(
-                    '[Agent] Deregistration failed with HTTP ' . $result['status']
-                        . ': MONEI may still advertise the AgentShop'
-                );
+            $target = $this->target($scope, $scopeId);
+            $shop = [
+                'host' => $state['host'] ?? $target['host'] ?? '',
+                'installPrefix' => $state['installPrefix'] ?? $target['installPrefix'] ?? null,
+            ];
+            $deregister = function () use ($scope, $scopeId, $mode, $key, $reconnect, $state, $shop, &$advertised) {
+                $this->forget($scope, $scopeId, $mode, $reconnect);
+                $result = $key === '' || $shop['installPrefix'] === null
+                    ? ['status' => 401, 'body' => []]
+                    : $this->put($key, $shop['installPrefix'], false);
+                if (!$this->isApplied($result, false)) {
+                    $this->logger->error(
+                        '[Agent] Deregistration failed with HTTP ' . $result['status']
+                            . ': MONEI may still advertise the AgentShop'
+                    );
+                    $advertised = self::name($state);
+                }
+            };
+            // Else another scope can register this storefront between the delete and the PUT, which then disables it.
+            if (!$this->withLock(self::shopLock($mode, $shop), $deregister)) {
+                $this->forget($scope, $scopeId, $mode, $reconnect);
                 $advertised = self::name($state);
             }
         };
         if (!$this->withLock($this->flagCode($scope, $scopeId, $mode), $work)) {
-            // The key is gone: a local copy of its signing secret must not stay.
-            $state = $this->state($scope, $scopeId, $mode);
-            $this->flags->delete($this->flagCode($scope, $scopeId, $mode));
-            if ($reconnect) {
-                $this->save($scope, $scopeId, $mode, ['reconnect' => true]);
-            }
+            $state = $this->forget($scope, $scopeId, $mode, $reconnect);
             $advertised = $this->mayBeRegistered($state) ? self::name($state) : null;
         }
 
         return $advertised;
+    }
+
+    /**
+     * Delete the local registration of a scope and mode
+     *
+     * The key is gone: a local copy of its signing secret must not stay.
+     *
+     * @param string $scope
+     * @param int $scopeId
+     * @param string $mode
+     * @param bool $reconnect Leave the "Reconnect with MONEI" prompt
+     * @return array The deleted state
+     */
+    private function forget(string $scope, int $scopeId, string $mode, bool $reconnect): array
+    {
+        $state = $this->state($scope, $scopeId, $mode);
+        $this->flags->delete($this->flagCode($scope, $scopeId, $mode));
+        if ($reconnect) {
+            $this->save($scope, $scopeId, $mode, ['reconnect' => true]);
+        }
+
+        return $state;
+    }
+
+    /**
+     * Get the name of the lock of a storefront in a mode
+     *
+     * @param string $mode
+     * @param array $shop Its host and install prefix
+     * @return string
+     */
+    private static function shopLock(string $mode, array $shop): string
+    {
+        return 'monei_agent_shop_' . hash('sha256', $mode . ' ' . self::storefrontUrl($shop));
     }
 
     /**

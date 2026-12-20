@@ -86,6 +86,7 @@ class AgentOrder
     private const CANCEL_DONE = 'done';
     private const CANCEL_REFUSED = 'refused';
     private const CANCEL_BUSY = 'busy';
+    private const CANCEL_PAID = 'paid';
 
     /**
      * @var AgentAttempts
@@ -525,6 +526,11 @@ class AgentOrder
             $outcome = $this->cancelOrder($row, (int) $row['store_id']);
             if ($outcome === self::CANCEL_BUSY) {
                 throw new RuntimeException('The order lock of an earlier agent order is busy.');
+            }
+            // A late callback can pay the order while the cancel waits for its lock.
+            $isFailed = $class === self::FAILED_ATTEMPT && $row['attempt'] === $latest['attempt'];
+            if ($outcome === self::CANCEL_PAID && !$isFailed) {
+                return self::refusal('already_paid', $orderRef);
             }
             if ($outcome === self::CANCEL_REFUSED) {
                 return self::refusal('pending_processing', $orderRef);
@@ -1086,7 +1092,7 @@ class AgentOrder
      * @param array $row
      * @param int $storeId
      * @param string[] $states The order states to cancel; a paid order is never cancelled
-     * @return string CANCEL_DONE also when there is nothing to cancel
+     * @return string CANCEL_DONE also when there is nothing to cancel; CANCEL_PAID when the order is paid
      */
     private function cancelOrder(array $row, int $storeId, array $states = self::CANCELLABLE): string
     {
@@ -1101,7 +1107,10 @@ class AgentOrder
             $order = $row['order_entity_id'] !== null
                 ? $this->loadOrder((int) $row['order_entity_id'])
                 : $this->loadOrderByRef($orderRef, $storeId);
-            if ($order === null || !in_array($order->getState(), $states, true) || self::isPaid($order)) {
+            if (self::isPaid($order)) {
+                return self::CANCEL_PAID;
+            }
+            if ($order === null || !in_array($order->getState(), $states, true)) {
                 return self::CANCEL_DONE;
             }
             if (!$order->canCancel()) {
