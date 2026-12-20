@@ -637,6 +637,8 @@ class AgentOrder
             // The gateway is on, but refuses this cart (a country or amount rule).
             return self::createFailed('method_unavailable');
         }
+        // The callback of a payment whose create response is lost must still settle the order after a mode switch.
+        $cart->getPayment()->setAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE, $request['mode']);
         $answer = self::refuseAddresses($cart);
         if ($answer !== null) {
             return $answer;
@@ -892,7 +894,8 @@ class AgentOrder
             return null;
         }
         try {
-            $payment = $this->apiClient->getMoneiSdk((int) $row['store_id'])->payments->get((string) $paymentId);
+            $payment = $this->apiClient->getMoneiSdkForMode((int) $row['store_id'], $row['mode'])
+                ->payments->get((string) $paymentId);
         } catch (Throwable $e) {
             $this->logger->warning('[Agent] Earlier payment fetch failed', [
                 'paymentId' => $paymentId,

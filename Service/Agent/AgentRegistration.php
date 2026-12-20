@@ -463,9 +463,12 @@ class AgentRegistration
      */
     private function sync(string $scope, int $scopeId, string $mode, bool $enabled, ?array $keys): void
     {
-        $locked = $this->withLock($scope, $scopeId, $mode, function () use ($scope, $scopeId, $mode, $enabled, $keys) {
-            $this->syncLocked($scope, $scopeId, $mode, $enabled, $keys);
-        });
+        $locked = $this->withLock(
+            $this->flagCode($scope, $scopeId, $mode),
+            function () use ($scope, $scopeId, $mode, $enabled, $keys) {
+                $this->syncLocked($scope, $scopeId, $mode, $enabled, $keys);
+            }
+        );
         if (!$locked) {
             $this->logger->warning(
                 '[Agent] Registration lock wait ran out (' . $scope . '/' . $scopeId . '/' . $mode . ')'
@@ -521,14 +524,52 @@ class AgentRegistration
             $this->clearPending($scope, $scopeId, $mode, $state);
             return;
         }
-        if ($enabled) {
+        if (!$enabled) {
+            $this->send($scope, $scopeId, $mode, $state, $key, $secret, $target, false);
+            return;
+        }
+        // Two scopes can share one storefront: one's duplicate check must not run while the other registers.
+        $shopLock = 'monei_agent_shop_' . hash('sha256', $mode . ' ' . self::storefrontUrl($target));
+        $locked = $this->withLock($shopLock, function () use ($scope, $scopeId, $mode, $state, $key, $secret, $target) {
             $duplicateOf = $this->duplicateOf($scope, $scopeId, $mode, $target);
             if ($duplicateOf !== null) {
                 unset($state['pending'], $state['httpStatus'], $state['reconnect']);
                 $this->save($scope, $scopeId, $mode, ['duplicateOf' => $duplicateOf] + $state);
                 return;
             }
+            $this->send($scope, $scopeId, $mode, $state, $key, $secret, $target, true);
+        });
+        if (!$locked) {
+            $this->logger->warning(
+                '[Agent] Storefront registration lock wait ran out (' . $scope . '/' . $scopeId . '/' . $mode . ')'
+            );
+            $this->save($scope, $scopeId, $mode, ['pending' => true, 'httpStatus' => 0] + $state);
         }
+    }
+
+    /**
+     * Send one registration call and save its outcome
+     *
+     * @param string $scope
+     * @param int $scopeId
+     * @param string $mode
+     * @param array $state
+     * @param string $key
+     * @param string $secret
+     * @param array|null $target
+     * @param bool $enabled
+     * @return void
+     */
+    private function send(
+        string $scope,
+        int $scopeId,
+        string $mode,
+        array $state,
+        string $key,
+        string $secret,
+        ?array $target,
+        bool $enabled
+    ): void {
         $prefix = $enabled ? $target['installPrefix'] : ($state['installPrefix'] ?? $target['installPrefix']);
         // Without a scoped key or its secret MONEI could not sign: an enable would only advertise a dead shop.
         $result = $key === '' || ($enabled && (strpos($key, 'mk_') !== 0 || $secret === ''))
@@ -632,7 +673,7 @@ class AgentRegistration
                 $advertised = self::name($state);
             }
         };
-        if (!$this->withLock($scope, $scopeId, $mode, $work)) {
+        if (!$this->withLock($this->flagCode($scope, $scopeId, $mode), $work)) {
             // The key is gone: a local copy of its signing secret must not stay.
             $state = $this->state($scope, $scopeId, $mode);
             $this->flags->delete($this->flagCode($scope, $scopeId, $mode));
@@ -646,17 +687,14 @@ class AgentRegistration
     }
 
     /**
-     * Run work under the lock of a scope and mode
+     * Run work under a lock: that of a scope and mode (its flag code), or the storefront lock inside it
      *
-     * @param string $scope
-     * @param int $scopeId
-     * @param string $mode
+     * @param string $name
      * @param callable $work
      * @return bool False when the lock wait ran out and the work did not run
      */
-    private function withLock(string $scope, int $scopeId, string $mode, callable $work): bool
+    private function withLock(string $name, callable $work): bool
     {
-        $name = $this->flagCode($scope, $scopeId, $mode);
         if (!$this->lockManager->lock($name, self::LOCK_WAIT)) {
             return false;
         }

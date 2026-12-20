@@ -1771,6 +1771,20 @@ class AgentContractTest extends TestCase
         }
     }
 
+    /**
+     * Bug: the create response is lost, so the order has no payment mode. After a test-to-live switch, the callback
+     * of the test payment that charged the buyer is refused, and the order stays unpaid.
+     */
+    public function testALostCreateResponseLeavesTheAttemptModeOnTheOrder(): void
+    {
+        $this->sellTheTShirt();
+        $this->createOutcomes = [new ApiException('cURL error 28: timed out', 0)];
+
+        $this->handler()->order($this->orderRequest(), 1, 'test', true);
+
+        $this->assertSame('test', $this->orderByRef('1234')->getPayment()->getAdditionalInformation('monei_payment_mode'));
+    }
+
     public function createOutcomes(): array
     {
         $unknown = '{"error":"unknown","orderRef":"1234"}';
@@ -2428,14 +2442,15 @@ class AgentContractTest extends TestCase
      * after a PENDING callback, whose attempt is closed or can get no payment, and writes the close mark first. It
      * keeps an order whose payment can still pay (open, paid, or a failed fetch), an order younger than 24 h, and a
      * `processing` order whose row has no payment ID. Bug: an abandoned order holds stock for ever, the cron cancels
-     * a buyer still on the 3DS page or an order paid while its callback is late, or its cancel reads as a merchant
-     * cancel.
+     * a buyer still on the 3DS page or an order paid while its callback is late, its cancel reads as a merchant
+     * cancel, or after a mode switch the cron fetches with the other mode's key and keeps the order for ever.
      *
      * @dataProvider abandonedAttempts
      */
     public function testTheCleanupCronCancelsOnlyOrdersNoPaymentCanPay(array $earlier, array $expected): void
     {
         $order = $this->storeEarlier($earlier + ['age' => 86400]);
+        $this->shopMode = $earlier['shopMode'] ?? 'test';
 
         (new CleanUpAgentOrders($this->agentOrder()))->execute();
 
@@ -2451,6 +2466,7 @@ class AgentContractTest extends TestCase
             'closed, its cancel skipped' => [['closed' => true], ['canceled', true]],
             'an unconfirmed card PENDING' => [['fetch' => 'PENDING', 'next' => 'CONFIRM'], ['canceled', true]],
             'a FAILED payment' => [['fetch' => 'FAILED'], ['canceled', true]],
+            'a FAILED test payment, the shop now live' => [['fetch' => 'FAILED', 'shopMode' => 'live'], ['canceled', true]],
             'an open Bizum push' => [['fetch' => 'PENDING'], ['new', false]],
             'a SUCCEEDED payment whose callback is late' => [['fetch' => 'SUCCEEDED'], ['new', false]],
             'the fetch fails' => [['fetch' => 'throws'], ['new', false]],

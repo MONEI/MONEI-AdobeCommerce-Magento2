@@ -587,6 +587,33 @@ class AgentRegistrationTest extends TestCase
     }
 
     /**
+     * Bug: a scope that registers while another scope with the same storefront waits for MONEI misses that
+     * registration in its duplicate check, so both keys register one AgentShop.
+     */
+    public function testAScopeThatRegistersWhileAnotherRegistersTheSameStorefrontWaits(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_default', 'mksec_default');
+        $this->db->rows['default/0/' . self::TOGGLE] = '1';
+        $this->connect('websites', 1, 'test', 'mk_test_w1', 'mksec_w1');
+        $this->db->rows['websites/1/' . self::TOGGLE] = '1';
+        $registration = $this->registration();
+        $moneiAnswer = $this->monei(200);
+        $this->server = function (array $request) use ($registration, $moneiAnswer): array {
+            if ($request['method'] === 'PUT') {
+                $this->server = $moneiAnswer;
+                $registration->saveToggle('websites', 1);
+            }
+
+            return $moneiAnswer($request);
+        };
+
+        $registration->saveToggle('default', 0);
+
+        $this->assertSame(['mk_test_default'], $this->authorizations());
+        $this->assertSame('default/0', $registration->state('websites', 1, 'test')['duplicateOf']);
+    }
+
+    /**
      * Bug: two scopes with the same storefront fight over one AgentShop: each register moves it to its own key.
      */
     public function testASecondRegistrationWithTheSameHostPrefixAndModeIsRefused(): void

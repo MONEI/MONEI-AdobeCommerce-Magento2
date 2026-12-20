@@ -10,7 +10,6 @@ use Magento\Framework\App\ProductMetadataInterface;
 use Magento\Framework\App\ResourceConnection;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\HTTP\Client\CurlFactory;
-use Magento\Framework\Lock\LockManagerInterface;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
 use Magento\Store\Model\Website;
@@ -23,7 +22,7 @@ use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Test\Unit\Service\Connect\MemoryFlagStore;
 
 /**
- * A real AgentRegistration over fake edges: the curl client (a MONEI fake), the Magento cache, the lock, the flag
+ * A real AgentRegistration over fake edges: the curl client (a MONEI fake), the Magento cache, the locks, the flag
  * table, committed core_config_data (the DB adapter) and the config cache (ScopeConfigInterface), kept apart so a
  * read of the wrong one fails. Stores 1 and 2 are in website 1 (default store 1), store 3 in website 2.
  *
@@ -99,7 +98,7 @@ trait RegistrationFakes
     protected bool $storeInUrl = false;
 
     /**
-     * @var bool
+     * @var bool False: another request holds every lock
      */
     protected bool $lockFree = true;
 
@@ -133,9 +132,8 @@ trait RegistrationFakes
             });
         });
 
-        $lock = $this->createMock(LockManagerInterface::class);
-        $lock->method('lock')->willReturnCallback(fn () => $this->lockFree);
-        $lock->method('unlock')->willReturn(true);
+        $lock = new FakeLocks();
+        $lock->onLock = fn () => $this->lockFree ? null : false;
 
         $resource = $this->createMock(ResourceConnection::class);
         $resource->method('getConnection')->willReturn($this->db);

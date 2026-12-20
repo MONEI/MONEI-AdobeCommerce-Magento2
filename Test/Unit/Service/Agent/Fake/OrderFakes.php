@@ -139,6 +139,11 @@ trait OrderFakes
     protected bool $hasNoKey = false;
 
     /**
+     * @var string The current mode of the store view: a fetch with the other mode's key finds no payment of this one
+     */
+    protected string $shopMode = 'test';
+
+    /**
      * @var array[] The carts saved before submit: [is_active]
      */
     protected array $savedCarts = [];
@@ -508,38 +513,50 @@ trait OrderFakes
      */
     private function apiClient(string $class = MoneiApiClient::class): MoneiApiClient
     {
-        $payments = $this->createMock(PaymentsApi::class);
-        $payments->method('create')->willReturnCallback(function ($request) {
-            $this->creates[] = json_decode((string) json_encode(\Monei\ObjectSerializer::sanitizeForSerialization($request)), true);
-            if ($this->onCreate !== null) {
-                ($this->onCreate)();
-            }
-            // MONEI answers the amount it was asked for.
-            $outcome = array_shift($this->createOutcomes) ?? $this->payment()->setAmount($request->getAmount());
-            if ($outcome instanceof Throwable) {
-                throw $outcome;
-            }
+        $client = function (string $mode): MoneiClient {
+            $payments = $this->createMock(PaymentsApi::class);
+            $payments->method('create')->willReturnCallback(function ($request) {
+                $this->creates[] = json_decode(
+                    (string) json_encode(\Monei\ObjectSerializer::sanitizeForSerialization($request)),
+                    true
+                );
+                if ($this->onCreate !== null) {
+                    ($this->onCreate)();
+                }
+                // MONEI answers the amount it was asked for.
+                $outcome = array_shift($this->createOutcomes) ?? $this->payment()->setAmount($request->getAmount());
+                if ($outcome instanceof Throwable) {
+                    throw $outcome;
+                }
 
-            return $outcome;
-        });
-        $payments->method('get')->willReturnCallback(function ($id) {
-            $outcome = $this->fetched[$id] ?? new ApiException('[404] Payment not found', 404);
-            if ($outcome instanceof Throwable) {
-                throw $outcome;
-            }
+                return $outcome;
+            });
+            $payments->method('get')->willReturnCallback(function ($id) use ($mode) {
+                $outcome = $this->fetched[$id] ?? null;
+                if ($outcome instanceof Payment && $outcome->getLivemode() !== ($mode === 'live')) {
+                    $outcome = null;
+                }
+                $outcome ??= new ApiException('[404] Payment not found', 404);
+                if ($outcome instanceof Throwable) {
+                    throw $outcome;
+                }
 
-            return $outcome;
-        });
-        $client = $this->createMock(MoneiClient::class);
-        $client->payments = $payments;
+                return $outcome;
+            });
+            $client = $this->createMock(MoneiClient::class);
+            $client->payments = $payments;
+
+            return $client;
+        };
         $apiClient = $this->createMock($class);
         $apiClient->method('getMoneiSdk')->willReturnCallback(function () use ($client) {
             if ($this->hasNoKey) {
                 throw new LocalizedException(__('MONEI API key is not configured.'));
             }
 
-            return $client;
+            return $client($this->shopMode);
         });
+        $apiClient->method('getMoneiSdkForMode')->willReturnCallback(fn ($storeId, string $mode) => $client($mode));
         $apiClient->method('convertResponseToArray')->willReturn([]);
 
         return $apiClient;
@@ -571,6 +588,8 @@ trait OrderFakes
             'checkout_method' => $cart->getCheckoutMethod(),
         ]);
         $order->payment->setMethod($cart->getPayment()->getMethod());
+        // As ToOrderPayment does.
+        $order->payment->setAdditionalInformation($cart->getPayment()->getAdditionalInformation());
         foreach (['billing' => $cart->getBillingAddress(), 'shipping' => $cart->getShippingAddress()] as $type => $from) {
             /** @var OrderAddress $address */
             $address = (new ReflectionClass(OrderAddress::class))->newInstanceWithoutConstructor();

@@ -253,6 +253,30 @@ class MoneiApiClient
     }
 
     /**
+     * Create a MONEI SDK client with a store's API key of a mode, not of the store's current mode
+     *
+     * Not cached: getMoneiSdk() keys its clients by store, for the current mode.
+     *
+     * @param int $storeId
+     * @param string $mode live or test
+     * @return MoneiClient
+     * @throws LocalizedException If the API key of the mode is not configured
+     */
+    public function getMoneiSdkForMode(int $storeId, string $mode): MoneiClient
+    {
+        $apiKey = $mode === 'test'
+            ? $this->moduleConfig->getTestApiKey($storeId)
+            : $this->moduleConfig->getProductionApiKey($storeId);
+        if ($apiKey === '') {
+            throw new LocalizedException(
+                __('MONEI API key is not configured. Please set it in the module configuration.')
+            );
+        }
+
+        return $this->createSdkForApiKey($apiKey);
+    }
+
+    /**
      * Get the MONEI API base URL
      *
      * MONEI_API_ENVIRONMENT=dev (a PHP constant, else an environment variable) points it at the dev API.
