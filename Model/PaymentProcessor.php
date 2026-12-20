@@ -519,7 +519,17 @@ class PaymentProcessor implements PaymentProcessorInterface
             $this->markExistingCaptureHistoryAsNotified($order);
 
             // Generate invoice
-            $invoice = $this->invoiceService->processInvoice($order, $paymentId);
+            try {
+                $invoice = $this->invoiceService->processInvoice($order, $paymentId);
+            } catch (Exception $e) {
+                // Invoice registration runs SetOrderStatusAfterInvoice, whose order save can commit the restore
+                // before the invoice save fails. A retry then finds a processing order and restores nothing.
+                $fresh = $stockToTake !== [] ? $this->reloadOrder($order) : null;
+                if ($fresh !== null && $fresh->getState() !== Order::STATE_CANCELED) {
+                    $this->takeRestoredStock($fresh, $stockToTake);
+                }
+                throw $e;
+            }
             // The invoice save commits the restored order, so a retry does not restore it again: take the stock now.
             if ($invoice !== null) {
                 $this->takeRestoredStock($order, $stockToTake);

@@ -408,14 +408,16 @@ class AgentRegistration
         // A store view below the registered scope can have its own key, which can charge another MONEI account.
         $keyPath = ConnectService::path($mode, 'api_key');
         $paymentKey = (string) $this->scopeConfig->getValue($keyPath, ScopeInterface::SCOPE_STORE, $storeId);
+        $scope = (string) ($registration['scope'] ?? '');
+        $scopeId = (int) ($registration['scopeId'] ?? 0);
+        // A switch whose register failed (a 409 for another account) leaves the old key registered: its secret
+        // copy then differs from the committed secret of the new key.
         $enabled = !empty($registration['enabled'])
             && $this->isToggleOn(ScopeInterface::SCOPE_STORES, $storeId)
             && self::modeName($paymentMode) === $mode
-            && $paymentKey === (string) $this->committed(
-                $keyPath,
-                (string) $registration['scope'],
-                (int) $registration['scopeId']
-            );
+            && $paymentKey === (string) $this->committed($keyPath, $scope, $scopeId)
+            && $registration['signingSecret']
+                === $this->committed(ConnectService::path($mode, 'signing_secret'), $scope, $scopeId);
 
         return ['mode' => $mode, 'registration' => $registration, 'enabled' => $enabled];
     }
@@ -631,6 +633,8 @@ class AgentRegistration
         if (($status >= 200 && $status < 300) || self::isRetryable($status)) {
             $state['mayBeRegistered'] = true;
             $state['installPrefix'] = $prefix;
+            // The duplicate check of another scope compares it.
+            $state['host'] = $enabled ? $target['host'] : ($state['host'] ?? $target['host'] ?? '');
         }
         if ($enabled && in_array($status, [401, 403], true)) {
             $state['reconnect'] = true;
@@ -820,7 +824,7 @@ class AgentRegistration
     }
 
     /**
-     * Get the scope of another enabled registration with the same host, install prefix and mode
+     * Get the scope of another registration that MONEI may have enabled, with the same host, install prefix and mode
      *
      * @param string $scope
      * @param int $scopeId
@@ -833,8 +837,9 @@ class AgentRegistration
         $own = $this->flagCode($scope, $scopeId, $mode);
         foreach ($this->flags->codesWithPrefix(self::FLAG_PREFIX) as $code) {
             $state = $this->flags->get($code);
-            if ($code !== $own && is_array($state) && !empty($state['enabled']) && ($state['mode'] ?? null) === $mode
-                && ($state['host'] ?? null) === $target['host']
+            // A sent call with no clear answer counts; a `pending` mark that was never sent does not.
+            if ($code !== $own && is_array($state) && (!empty($state['enabled']) || !empty($state['mayBeRegistered']))
+                && ($state['mode'] ?? null) === $mode && ($state['host'] ?? null) === $target['host']
                 && ($state['installPrefix'] ?? null) === $target['installPrefix']) {
                 return $state['scope'] . '/' . $state['scopeId'];
             }

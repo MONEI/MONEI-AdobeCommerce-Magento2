@@ -416,7 +416,7 @@ class AgentRegistrationTest extends TestCase
 
     public function registerFailures(): array
     {
-        $retried = ['mayBeRegistered' => true, 'installPrefix' => ''];
+        $retried = ['mayBeRegistered' => true, 'installPrefix' => '', 'host' => 'shop.example'];
 
         return [
             'no answer' => [0, ['httpStatus' => 0, 'pending' => true] + $retried, 2],
@@ -641,6 +641,27 @@ class AgentRegistrationTest extends TestCase
             ['scope' => 'websites', 'scopeId' => 1, 'mode' => 'test', 'pending' => true, 'httpStatus' => 0],
             $registration->state('websites', 1, 'test')
         );
+    }
+
+    /**
+     * Bug: a first register that got no answer may have enabled the AgentShop. Another scope with the same
+     * storefront registers it with its own key, and a later toggle off of the first scope disables it.
+     */
+    public function testARegisterWithNoAnswerRefusesASecondRegistrationOfTheSameStorefront(): void
+    {
+        $this->connect('default', 0, 'test', 'mk_test_default', 'mksec_default');
+        $this->db->rows['default/0/' . self::TOGGLE] = '1';
+        $this->connect('websites', 1, 'test', 'mk_test_w1', 'mksec_w1');
+        $this->db->rows['websites/1/' . self::TOGGLE] = '1';
+        $this->server = $this->monei(0);
+        $registration = $this->registration();
+        $registration->saveToggle('default', 0);
+        $this->server = $this->monei(200);
+
+        $registration->saveToggle('websites', 1);
+
+        $this->assertSame(['mk_test_default'], $this->authorizations());
+        $this->assertSame('default/0', $registration->state('websites', 1, 'test')['duplicateOf']);
     }
 
     /**

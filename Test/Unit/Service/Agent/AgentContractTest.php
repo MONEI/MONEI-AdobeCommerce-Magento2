@@ -162,6 +162,7 @@ class AgentContractTest extends TestCase
         $this->setUpRegistrationFakes();
         $this->db->rows['default/0/payment/monei/agent_enabled'] = '1';
         $this->db->rows['default/0/payment/monei/test_api_key'] = 'mk_test_default';
+        $this->db->rows['default/0/payment/monei/test_signing_secret'] = self::SECRET;
         $this->cachedConfig['default/0/payment/monei/test_api_key'] = 'mk_test_default';
         $this->flags->set('monei_agent_registration_default_0_test', [
             'scope' => 'default',
@@ -430,7 +431,8 @@ class AgentContractTest extends TestCase
         string $toggle,
         string $mode,
         ?string $paymentMode = null,
-        array $cachedConfig = []
+        array $cachedConfig = [],
+        array $committed = []
     ): void {
         $code = 'monei_agent_registration_default_0_test';
         $this->flags->set($code, $state + $this->flags->get($code));
@@ -442,6 +444,7 @@ class AgentContractTest extends TestCase
         $this->db->rows['default/0/payment/monei/mode'] = $mode;
         $this->cachedConfig['default/0/payment/monei/mode'] = $paymentMode ?? $mode;
         $this->cachedConfig = $cachedConfig + $this->cachedConfig;
+        $this->db->rows = $committed + $this->db->rows;
         $routes = new AgentRoutes(
             $this->registration(),
             new AgentSignature($this->registration(), $this->clock()),
@@ -473,6 +476,18 @@ class AgentContractTest extends TestCase
                 '1',
                 null,
                 ['store/1/payment/monei/test_api_key' => 'mk_test_website'],
+            ],
+            // A Connect switch to another account whose register got 409: MONEI still signs for the old key.
+            'a switched key whose register failed' => [
+                [],
+                '1',
+                '1',
+                null,
+                ['default/0/payment/monei/test_api_key' => 'mk_test_other'],
+                [
+                    'default/0/payment/monei/test_api_key' => 'mk_test_other',
+                    'default/0/payment/monei/test_signing_secret' => 'mksec_other',
+                ],
             ],
         ];
     }
@@ -1350,6 +1365,23 @@ class AgentContractTest extends TestCase
     }
 
     /**
+     * Contract test 9. The resubmit of a `blocked` attempt whose earlier payment FAILED, while the earlier order is
+     * paid by hand, answers `already_paid`. Only a refund in MONEI lets a paid earlier order go on. Bug: the retry
+     * starts a second payment for a paid checkout.
+     */
+    public function testABlockedRetryAfterAFailedPaymentWhoseOrderIsPaidAnswersAlreadyPaid(): void
+    {
+        $this->sellTheTShirt();
+        $this->storeEarlier(['fetch' => 'FAILED', 'order' => ['state' => 'processing', 'base_total_paid' => 30.25]]);
+        $this->storeEarlier(['state' => 'creating', 'blocked' => true], 2);
+
+        $answer = $this->handler()->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
+
+        $this->assertSame('{"error":"already_paid","orderRef":"1234"}', self::encode($answer));
+        $this->assertSame([0, 0], [$this->submits, count($this->creates)]);
+    }
+
+    /**
      * Contract "Closed attempt" and order rule 7: the resubmit of a `blocked` attempt retries its create only
      * when the earlier attempt that the walk selects is closed. Attempt 1's card PENDING payment with `nextAction`
      * CONFIRM lets attempt 2 start; attempt 2 gets a duplicate refusal; attempt 1's payment then moves to a challenge
@@ -1459,23 +1491,24 @@ class AgentContractTest extends TestCase
     }
 
     /**
-     * Contract test 12. The late callback of an attempt with no known payment pays its order while the next attempt
-     * waits for that order's lock to cancel it. The next attempt answers `already_paid`. Bug: the cancel skips the
-     * paid order but the next attempt reads it as cancelled, and creates a second payment.
+     * Contract tests 9 and 12. A late callback pays, or the merchant holds, an earlier order while the next attempt
+     * waits for that order's lock to cancel it. The next attempt answers from that order. Bug: the cancel skips the
+     * order but the next attempt reads it as cancelled, and creates a second payment.
+     *
+     * @dataProvider ordersChangedWhileTheirCancelWaits
      */
-    public function testAnEarlierOrderPaidWhileItsCancelWaitsAnswersAlreadyPaid(): void
-    {
+    public function testAnEarlierOrderChangedWhileItsCancelWaitsStopsTheNewAttempt(
+        array $earlier,
+        callable $change,
+        string $expected,
+        string $state
+    ): void {
         $this->sellTheTShirt();
-        $order = $this->storeEarlier(['state' => 'creating', 'age' => 600]);
-        $this->locks->onLock = function (string $name) use ($order) {
+        $order = $this->storeEarlier($earlier);
+        $this->locks->onLock = function (string $name) use ($order, $change) {
             if ($name === 'order_1234') {
                 $this->locks->onLock = null;
-                $this->attempts()->linkPayment('ucs_contract_test', 1, [
-                    'paymentId' => self::PAYMENT_ID,
-                    'amount' => 3025,
-                    'currency' => 'EUR',
-                ]);
-                $order->pay(self::PAYMENT_ID);
+                $change($this, $order);
             }
 
             return null;
@@ -1483,9 +1516,40 @@ class AgentContractTest extends TestCase
 
         $answer = $this->handler()->order($this->orderRequest(['attempt' => 2]), 1, 'test', true);
 
-        $this->assertSame('{"error":"already_paid","orderRef":"1234"}', self::encode($answer));
+        $this->assertSame($expected, self::encode($answer));
         $this->assertSame([0, 0], [$this->submits, count($this->creates)]);
-        $this->assertSame('processing', $order->getState());
+        $this->assertSame($state, $order->getState());
+    }
+
+    public function ordersChangedWhileTheirCancelWaits(): array
+    {
+        return [
+            'no known payment, its late callback pays it' => [
+                ['state' => 'creating', 'age' => 600],
+                static function (self $test, FakeOrder $order): void {
+                    $test->attempts()->linkPayment('ucs_contract_test', 1, [
+                        'paymentId' => self::PAYMENT_ID,
+                        'amount' => 3025,
+                        'currency' => 'EUR',
+                    ]);
+                    $order->pay(self::PAYMENT_ID);
+                },
+                '{"error":"already_paid","orderRef":"1234"}',
+                'processing',
+            ],
+            'its payment FAILED, another payment pays it' => [
+                ['fetch' => 'FAILED'],
+                static fn (self $test, FakeOrder $order) => $order->pay(self::OTHER_PAYMENT_ID),
+                '{"error":"already_paid","orderRef":"1234"}',
+                'processing',
+            ],
+            'its payment FAILED, the merchant holds it' => [
+                ['fetch' => 'FAILED'],
+                static fn (self $test, FakeOrder $order) => $order->hold(),
+                '{"error":"pending_processing","orderRef":"1234"}',
+                'holded',
+            ],
+        ];
     }
 
     /**

@@ -68,7 +68,9 @@ class AgentOrder
 
     private const PAID = ['SUCCEEDED', 'AUTHORIZED', 'PAID_OUT'];
 
-    private const FAILED = ['FAILED', 'CANCELED', 'EXPIRED', 'REFUNDED', 'PARTIALLY_REFUNDED'];
+    private const REFUNDED = ['REFUNDED', 'PARTIALLY_REFUNDED'];
+
+    private const FAILED = ['FAILED', 'CANCELED', 'EXPIRED', ...self::REFUNDED];
 
     /** MONEI's currencies without JPY and JOD, whose amount unit is not settled */
     private const SUPPORTED_CURRENCIES = ['EUR', 'USD', 'GBP', 'CHF', 'SEK', 'DKK', 'PLN'];
@@ -450,9 +452,12 @@ class AgentOrder
         }
         $payment = $latest !== null ? $this->fetchPayment($latest) : null;
         $class = $latest !== null ? $this->classify($latest, $payment) : null;
+        // A refund in MONEI leaves the order invoiced: only that paid order lets a new attempt start.
+        $refundedAttempt = $payment !== null && in_array($payment['status'], self::REFUNDED, true)
+            ? $latest['attempt']
+            : null;
         foreach (array_reverse($rows, true) as $number => $row) {
-            $isLatest = $latest !== null && $number === $latest['attempt'];
-            if (self::isPaid($orders[$number]) && (!$isLatest || $class !== self::FAILED_ATTEMPT)) {
+            if (self::isPaid($orders[$number]) && $number !== $refundedAttempt) {
                 return self::refusal('already_paid', $row['increment_id']);
             }
         }
@@ -470,7 +475,7 @@ class AgentOrder
         if ($latest === null && $blocked !== null) {
             return self::refusal('pending_processing', $blocked['increment_id']);
         }
-        $answer = $this->closeEarlier($skipped, $latest, $class, $orders);
+        $answer = $this->closeEarlier($skipped, $latest, $class, $orders, $refundedAttempt);
         if ($answer !== null) {
             return $answer;
         }
@@ -490,11 +495,17 @@ class AgentOrder
      * @param array|null $latest The earlier row that "Closed attempt" selects
      * @param string|null $class The class of $latest
      * @param array<int, Order|null> $orders The order of each row, by attempt
+     * @param int|null $refundedAttempt The attempt of $latest when its payment is refunded
      * @return array|null An answer, or null to place the new order
      * @throws RuntimeException The order lock of an order to cancel is busy
      */
-    private function closeEarlier(array $skipped, ?array $latest, ?string $class, array $orders): ?array
-    {
+    private function closeEarlier(
+        array $skipped,
+        ?array $latest,
+        ?string $class,
+        array $orders,
+        ?int $refundedAttempt
+    ): ?array {
         if ($latest !== null && $class === self::PAID_ATTEMPT) {
             return self::refusal('already_paid', $latest['increment_id']);
         }
@@ -527,9 +538,8 @@ class AgentOrder
             if ($outcome === self::CANCEL_BUSY) {
                 throw new RuntimeException('The order lock of an earlier agent order is busy.');
             }
-            // A late callback can pay the order while the cancel waits for its lock.
-            $isFailed = $class === self::FAILED_ATTEMPT && $row['attempt'] === $latest['attempt'];
-            if ($outcome === self::CANCEL_PAID && !$isFailed) {
+            // A late callback can pay or the merchant can hold the order while the cancel waits for its lock.
+            if ($outcome === self::CANCEL_PAID && $row['attempt'] !== $refundedAttempt) {
                 return self::refusal('already_paid', $orderRef);
             }
             if ($outcome === self::CANCEL_REFUSED) {
@@ -1092,7 +1102,8 @@ class AgentOrder
      * @param array $row
      * @param int $storeId
      * @param string[] $states The order states to cancel; a paid order is never cancelled
-     * @return string CANCEL_DONE also when there is nothing to cancel; CANCEL_PAID when the order is paid
+     * @return string CANCEL_DONE also when there is nothing to cancel; CANCEL_PAID when the order is paid;
+     *     CANCEL_REFUSED when it is held or Magento cannot cancel it
      */
     private function cancelOrder(array $row, int $storeId, array $states = self::CANCELLABLE): string
     {
@@ -1109,6 +1120,9 @@ class AgentOrder
                 : $this->loadOrderByRef($orderRef, $storeId);
             if (self::isPaid($order)) {
                 return self::CANCEL_PAID;
+            }
+            if ($order !== null && $order->getState() === Order::STATE_HOLDED) {
+                return self::CANCEL_REFUSED;
             }
             if ($order === null || !in_array($order->getState(), $states, true)) {
                 return self::CANCEL_DONE;

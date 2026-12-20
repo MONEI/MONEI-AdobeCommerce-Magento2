@@ -1052,17 +1052,57 @@ class PaymentProcessorAdditionalTest extends TestCase
     }
 
     /**
+     * Bug: invoice registration runs SetOrderStatusAfterInvoice, which saves the restored order; then the invoice
+     * save fails. A retry sees a processing order and does not restore it, so the stock is never taken back.
+     */
+    public function testAFailedInvoiceSaveAfterTheRestoreIsSavedStillTakesTheStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturn(3.0);
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false, Order::STATE_PROCESSING);
+
+        $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
+    }
+
+    /**
+     * Bug: an invoice that fails before any save leaves the order cancelled, and the retry restores it again; stock
+     * taken on the failure is taken a second time.
+     */
+    public function testAFailedInvoiceBeforeTheRestoreIsSavedTakesNoStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false, Order::STATE_CANCELED);
+    }
+
+    /**
      * Process a SUCCEEDED payment of 30.00 EUR for order 000000001 (entity 42, website 1), cancelled with its two
      * items: 2 x SKU-1 (product 10) and 1 x SKU-2 (product 11). Unless cancelled by Magento, the order has only the
      * canceled state: no item has a cancelled quantity. With a configurable item, SKU-1 is a configurable parent
      * item whose child item is product 12.
      *
+     * @param bool $isCancelledByMagento
+     * @param bool $hasConfigurable
+     * @param bool $succeeds
+     * @param string|null $savedStateOnInvoiceFailure When set, the invoice fails and a reload reads this order state
      * @return string[] The comments added to the order
      */
     private function processSucceededPaymentForCancelledOrder(
         bool $isCancelledByMagento = true,
         bool $hasConfigurable = false,
-        bool $succeeds = true
+        bool $succeeds = true,
+        ?string $savedStateOnInvoiceFailure = null
     ): array {
         $state = Order::STATE_CANCELED;
         $comments = [];
@@ -1120,6 +1160,15 @@ class PaymentProcessorAdditionalTest extends TestCase
             return null;
         });
         $this->orderFactory->method('create')->willReturn($order);
+        if ($savedStateOnInvoiceFailure !== null) {
+            // The reload reads the same mock: the state it holds after the failure is the saved one.
+            $this->invoiceService->method('processInvoice')->willReturnCallback(
+                function () use (&$state, $savedStateOnInvoiceFailure) {
+                    $state = $savedStateOnInvoiceFailure;
+                    throw new LocalizedException(__('MONEI Payment Error: Deadlock found'));
+                }
+            );
+        }
         $this->lockManager->method('lockOrder')->willReturn(true);
         $this->paymentDtoFactory->method('createFromArray')->willReturn(PaymentDTO::fromArray(new StatusCodeHandler(), [
             'id' => 'pay_1',
