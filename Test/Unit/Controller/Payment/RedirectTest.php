@@ -340,8 +340,8 @@ class RedirectTest extends TestCase
     /**
      * Bug: the order keeps no mode of its payment, so after the merchant switches test to live, the payment's signed
      * callback is refused and the paid order never settles.
-     * Bug: a save of the order's copy, loaded before the create call, drops the PENDING status that a callback of an
-     * earlier payment stored meanwhile; its SUCCEEDED callback then leaves the processing order uninvoiced.
+     * Bug: a save of the order's copy, loaded before the create call, drops the PENDING status that an earlier
+     * payment of this order stored meanwhile; its SUCCEEDED callback then leaves the processing order uninvoiced.
      */
     public function testTheStoredOrderPaymentSavesTheModeOfTheCreatedPayment(): void
     {
