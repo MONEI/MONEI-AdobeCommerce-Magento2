@@ -77,6 +77,9 @@ class Disconnect extends Action implements HttpPostActionInterface
         foreach ($result['locked'] as $mode) {
             $this->messageManager->addWarningMessage(ConnectService::message($mode, 'locked'));
         }
+        foreach ($result['advertised'] as $name) {
+            $this->messageManager->addErrorMessage(ConnectService::advertisedMessage($name));
+        }
 
         return $this->resultRedirectFactory->create()->setPath(
             'adminhtml/system_config/edit',

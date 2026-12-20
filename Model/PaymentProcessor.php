@@ -33,9 +33,12 @@ use Monei\MoneiPayment\Model\Data\PaymentProcessingResult;
 use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
 use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
+use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
+use Monei\MoneiPayment\Service\Agent\AgentOrder;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use Exception;
+use Throwable;
 
 /**
  * Processes payments and updates order status
@@ -108,6 +111,16 @@ class PaymentProcessor implements PaymentProcessorInterface
     private PaymentAmountMatcher $paymentAmountMatcher;
 
     /**
+     * @var RestoredOrderStock
+     */
+    private RestoredOrderStock $restoredOrderStock;
+
+    /**
+     * @var AgentOrder
+     */
+    private AgentOrder $agentOrder;
+
+    /**
      * @param OrderRepositoryInterface $orderRepository
      * @param InvoiceService $invoiceService
      * @param LockManagerInterface $lockManager
@@ -121,6 +134,8 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param CreateVaultPayment $createVaultPayment
      * @param PaymentDTOFactory $paymentDtoFactory
      * @param PaymentAmountMatcher $paymentAmountMatcher
+     * @param RestoredOrderStock $restoredOrderStock
+     * @param AgentOrder $agentOrder
      */
     public function __construct(
         OrderRepositoryInterface $orderRepository,
@@ -135,7 +150,9 @@ class PaymentProcessor implements PaymentProcessorInterface
         OrderFactory $orderFactory,
         CreateVaultPayment $createVaultPayment,
         PaymentDTOFactory $paymentDtoFactory,
-        PaymentAmountMatcher $paymentAmountMatcher
+        PaymentAmountMatcher $paymentAmountMatcher,
+        RestoredOrderStock $restoredOrderStock,
+        AgentOrder $agentOrder
     ) {
         $this->orderRepository = $orderRepository;
         $this->invoiceService = $invoiceService;
@@ -150,6 +167,8 @@ class PaymentProcessor implements PaymentProcessorInterface
         $this->createVaultPayment = $createVaultPayment;
         $this->paymentDtoFactory = $paymentDtoFactory;
         $this->paymentAmountMatcher = $paymentAmountMatcher;
+        $this->restoredOrderStock = $restoredOrderStock;
+        $this->agentOrder = $agentOrder;
     }
 
     /**
@@ -159,7 +178,8 @@ class PaymentProcessor implements PaymentProcessorInterface
         string $orderId,
         string $paymentId,
         array $paymentData,
-        ?int $orderEntityId = null
+        ?int $orderEntityId = null,
+        string $source = self::SOURCE_FETCH
     ): PaymentProcessingResultInterface {
         try {
             // Increment IDs repeat across stores: an order the caller resolved is never looked up again.
@@ -180,7 +200,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             $payment = $this->paymentDtoFactory->createFromArray($paymentData);
 
             // Process the payment with locking
-            $result = $this->processPayment($order, $payment);
+            $result = $this->processPayment($order, $payment, $source);
 
             if ($result) {
                 return PaymentProcessingResult::createSuccess(
@@ -276,10 +296,14 @@ class PaymentProcessor implements PaymentProcessorInterface
      *
      * @param OrderInterface $order
      * @param PaymentDTO $payment
+     * @param string $source self::SOURCE_CALLBACK or self::SOURCE_FETCH
      * @return bool
      */
-    public function processPayment(OrderInterface $order, PaymentDTO $payment): bool
-    {
+    public function processPayment(
+        OrderInterface $order,
+        PaymentDTO $payment,
+        string $source = self::SOURCE_FETCH
+    ): bool {
         $orderId = $order->getEntityId();
         $incrementId = $order->getIncrementId();
         $paymentId = $payment->getId();
@@ -309,7 +333,7 @@ class PaymentProcessor implements PaymentProcessorInterface
                     return false;
                 }
 
-                return $this->doProcessPayment($freshOrder, $payment, $incrementId);
+                return $this->doProcessPayment($freshOrder, $payment, $incrementId, $source);
             } finally {
                 // Always release the lock
                 $this->lockManager->unlockOrder($incrementId);
@@ -388,10 +412,15 @@ class PaymentProcessor implements PaymentProcessorInterface
      * @param OrderInterface $order
      * @param PaymentDTO $payment
      * @param string $incrementId
+     * @param string $source
      * @return bool
      */
-    private function doProcessPayment(OrderInterface $order, PaymentDTO $payment, string $incrementId): bool
-    {
+    private function doProcessPayment(
+        OrderInterface $order,
+        PaymentDTO $payment,
+        string $incrementId,
+        string $source
+    ): bool {
         $paymentId = $payment->getId();
         $this->logger->info(sprintf(
             '[Payment] Processing order %s, payment %s, status: %s',
@@ -399,6 +428,11 @@ class PaymentProcessor implements PaymentProcessorInterface
             $paymentId,
             $payment->getStatus()
         ));
+
+        /** @var Order $order */
+        if (!$this->agentOrder->onPayment($order, $payment, $source)) {
+            return true;
+        }
 
         // Check if payment is successful
         if ($payment->isSucceeded()) {
@@ -444,8 +478,9 @@ class PaymentProcessor implements PaymentProcessorInterface
         $paymentId = $payment->getId();
 
         try {
-            // Check if order is already processed
-            if ($order->getState() === Order::STATE_PROCESSING) {
+            // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid
+            if ($order->getState() === Order::STATE_PROCESSING
+                && !($this->isStoredStatusPending($order) && $order->canInvoice())) {
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -460,6 +495,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             }
 
             // Check if order was cancelled but payment succeeded - restore it
+            $stockToTake = [];
             if ($order->getState() === Order::STATE_CANCELED) {
                 $this->logger->warning(sprintf(
                     '[Payment] Race condition: Order %s cancelled but payment %s succeeded. Restoring order.',
@@ -467,7 +503,7 @@ class PaymentProcessor implements PaymentProcessorInterface
                     $paymentId
                 ));
 
-                $this->restoreCancelledOrder($order);
+                $stockToTake = $this->restoreCancelledOrder($order);
             }
 
             // Update payment information first
@@ -483,7 +519,22 @@ class PaymentProcessor implements PaymentProcessorInterface
             $this->markExistingCaptureHistoryAsNotified($order);
 
             // Generate invoice
-            $invoice = $this->invoiceService->processInvoice($order, $paymentId);
+            try {
+                $invoice = $this->invoiceService->processInvoice($order, $paymentId);
+            } catch (Exception $e) {
+                // Invoice registration runs SetOrderStatusAfterInvoice, whose order save can commit the restore
+                // before the invoice save fails. A retry then finds a processing order and restores nothing.
+                $fresh = $stockToTake !== [] ? $this->reloadOrder($order) : null;
+                if ($fresh !== null && $fresh->getState() !== Order::STATE_CANCELED) {
+                    $this->takeRestoredStock($fresh, $stockToTake);
+                }
+                throw $e;
+            }
+            // The invoice save commits the restored order, so a retry does not restore it again: take the stock now.
+            if ($invoice !== null) {
+                $this->takeRestoredStock($order, $stockToTake);
+                $stockToTake = [];
+            }
 
             // Update order status
             $order->setState(Order::STATE_PROCESSING);
@@ -508,6 +559,8 @@ class PaymentProcessor implements PaymentProcessorInterface
             // After saving the order, check for newly added history entries related to capture
             $this->orderRepository->save($order);
             $this->markExistingCaptureHistoryAsNotified($order);
+            // With no invoice, only this save commits the restore: a retry after a failure restores it again.
+            $this->takeRestoredStock($order, $stockToTake);
 
             $this->logger->info(sprintf(
                 '[Payment] Payment successful for order %s, payment %s',
@@ -533,17 +586,19 @@ class PaymentProcessor implements PaymentProcessorInterface
      * Follows Stripe's approach for handling race conditions
      *
      * @param OrderInterface $order
-     * @return void
+     * @return array The stock the cancel released, for RestoredOrderStock::take()
      */
-    private function restoreCancelledOrder(OrderInterface $order): void
+    private function restoreCancelledOrder(OrderInterface $order): array
     {
         // Reset order state to allow processing
         $order->setState(Order::STATE_NEW);
         $order->setStatus('pending');
 
         // Reset cancelled quantities on all items (critical for invoicing)
+        $hasCancelledItems = false;
         foreach ($order->getAllItems() as $item) {
             if ($item->getQtyCanceled() > 0) {
+                $hasCancelledItems = true;
                 $item->setQtyCanceled(0);
             }
             $item->setQtyToInvoice($item->getQtyOrdered() - $item->getQtyInvoiced());
@@ -557,6 +612,70 @@ class PaymentProcessor implements PaymentProcessorInterface
         $this->logger->info(sprintf(
             '[Payment] Order %s restored from CANCELED to NEW',
             $order->getIncrementId()
+        ));
+
+        // Earlier module versions cancelled with the state only: Magento's cancel, and its stock release, never ran
+        if (!$hasCancelledItems) {
+            return [];
+        }
+        try {
+            /** @var Order $order */
+            return $this->restoredOrderStock->collect($order);
+        } catch (Throwable $e) {
+            $this->noteStockNotTaken($order, $e);
+
+            return [];
+        }
+    }
+
+    /**
+     * Take back the stock of a restored order, and name the SKUs it oversells in an order comment
+     *
+     * @param OrderInterface $order
+     * @param array $stockToTake The result of restoreCancelledOrder()
+     * @return void
+     */
+    private function takeRestoredStock(OrderInterface $order, array $stockToTake): void
+    {
+        if ($stockToTake === []) {
+            return;
+        }
+        try {
+            /** @var Order $order */
+            $oversold = $this->restoredOrderStock->take($order, $stockToTake);
+        } catch (Throwable $e) {
+            $this->noteStockNotTaken($order, $e);
+            $this->orderRepository->save($order);
+
+            return;
+        }
+        if ($oversold !== []) {
+            $order->addCommentToStatusHistory(__(
+                'The restored order oversells these products: %1. Their available quantity is now below zero.',
+                implode(', ', $oversold)
+            ));
+            $this->orderRepository->save($order);
+        }
+    }
+
+    /**
+     * Log a failure to take back the stock of a restored order, and tell the merchant in an order comment
+     *
+     * The payment is taken, so the order is restored all the same.
+     *
+     * @param OrderInterface $order
+     * @param Throwable $e
+     * @return void
+     */
+    private function noteStockNotTaken(OrderInterface $order, Throwable $e): void
+    {
+        $this->logger->critical(sprintf(
+            '[Payment] Stock of restored order %s not taken back: %s',
+            $order->getIncrementId(),
+            $e->getMessage()
+        ));
+        $order->addCommentToStatusHistory(__(
+            'The stock of the restored items could not be taken back. Correct the stock by hand.'
         ));
     }
 
@@ -626,6 +745,11 @@ class PaymentProcessor implements PaymentProcessorInterface
         try {
             // Check if order is already processed
             if ($order->getState() === Order::STATE_PROCESSING) {
+                // Else the capture's SUCCEEDED reads as a PENDING order's payment and invoices it a second time
+                if ($this->isStoredStatusPending($order)) {
+                    $this->updatePaymentInformation($order, $payment);
+                    $this->orderRepository->save($order);
+                }
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -905,6 +1029,20 @@ class PaymentProcessor implements PaymentProcessorInterface
         }
 
         return false;
+    }
+
+    /**
+     * Check whether the last MONEI status stored for the order is PENDING
+     *
+     * @param OrderInterface $order
+     * @return bool
+     */
+    private function isStoredStatusPending(OrderInterface $order): bool
+    {
+        $orderPayment = $order->getPayment();
+        $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
+
+        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === Status::PENDING;
     }
 
     /**

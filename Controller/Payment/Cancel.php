@@ -81,6 +81,10 @@ class Cancel implements HttpGetActionInterface
     public function execute()
     {
         $order = $this->checkoutSession->getLastRealOrder();
+        // With no checkout session (another browser, an expired session) the order is empty, and saving it throws.
+        if (!$order->getEntityId()) {
+            return $this->resultRedirectFactory->setPath('checkout/cart');
+        }
         $order->cancel();
         $this->orderRepository->save($order);
         $this->checkoutSession->restoreQuote();

@@ -46,6 +46,7 @@ class MoneiApiClientTest extends TestCase
 
     protected function setUp(): void
     {
+        putenv('MONEI_API_ENVIRONMENT');
         $this->storeManagerMock = $this->createMock(StoreManagerInterface::class);
         $this->moduleConfigMock = $this->createMock(MoneiPaymentModuleConfigInterface::class);
         $this->loggerMock = $this->createMock(Logger::class);
@@ -64,6 +65,11 @@ class MoneiApiClientTest extends TestCase
         $storeMock = $this->createMock(StoreInterface::class);
         $storeMock->method('getId')->willReturn(1);
         $this->storeManagerMock->method('getStore')->willReturn($storeMock);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv('MONEI_API_ENVIRONMENT');
     }
 
     public function testGetApiKey(): void
@@ -126,6 +132,28 @@ class MoneiApiClientTest extends TestCase
 
         $this->assertSame('key_a', $main->getConfig()->getApiKey('Authorization'));
         $this->assertSame('key_b', $keyClient->getConfig()->getApiKey('Authorization'));
+    }
+
+    /**
+     * Contract test 21. Bug: a dev integration key goes to the prod API and gets a 401.
+     */
+    public function testDevEnvironmentSendsCallsToTheDevApi(): void
+    {
+        putenv('MONEI_API_ENVIRONMENT=dev');
+
+        $client = $this->moneiApiClient->createSdkForApiKey('mk_test_dev');
+
+        $this->assertSame('https://api.monei-dev.com/v1', $client->getConfig()->getHost());
+    }
+
+    /**
+     * Bug: a shop with no MONEI_API_ENVIRONMENT sends its payments to a host other than the prod API.
+     */
+    public function testNoEnvironmentSendsCallsToTheProdApi(): void
+    {
+        $client = $this->moneiApiClient->createSdkForApiKey('pk_test_prod');
+
+        $this->assertSame('https://api.monei.com/v1', $client->getConfig()->getHost());
     }
 
     /**
@@ -216,12 +244,7 @@ class MoneiApiClientTest extends TestCase
             ->method('getVersion')
             ->willReturn('2.4.6');
 
-        // We need to use reflection to test the private method
-        $reflection = new \ReflectionClass($this->moneiApiClient);
-        $method = $reflection->getMethod('getUserAgent');
-        $method->setAccessible(true);
-
-        $userAgent = $method->invoke($this->moneiApiClient);
+        $userAgent = $this->moneiApiClient->getUserAgent();
 
         // Assert the format matches expected pattern
         $this->assertMatchesRegularExpression(
@@ -257,13 +280,7 @@ class MoneiApiClientTest extends TestCase
             ->method('getVersion')
             ->willReturn('2.4.6');
 
-        // Use reflection to access private getUserAgent method
-        $reflection = new \ReflectionClass($this->moneiApiClient);
-        $getUserAgentMethod = $reflection->getMethod('getUserAgent');
-        $getUserAgentMethod->setAccessible(true);
-
-        // Get user agent string
-        $userAgent = $getUserAgentMethod->invoke($this->moneiApiClient);
+        $userAgent = $this->moneiApiClient->getUserAgent();
 
         // Verify format for both SDK initialization methods
         $expectedPattern = '/^MONEI\/Magento2\/2\.2\.1 \(Magento v2\.4\.6; PHP v\d+\.\d+\.\d+/';

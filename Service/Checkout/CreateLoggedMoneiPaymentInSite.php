@@ -24,6 +24,7 @@ use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
+use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Logger;
 
@@ -150,6 +151,7 @@ class CreateLoggedMoneiPaymentInSite extends AbstractCheckoutService implements 
             // Create payment
             $result = $this->createPayment->execute($paymentData);
             $paymentId = $result->getId() ?? '';
+            CreatePayment::storePaymentMode($result, $quote->getPayment());
 
             // Save payment ID to quote for future reference
             $this->savePaymentIdToQuote($quote, $paymentId);

@@ -43,8 +43,8 @@ abstract class VerifierTestCase extends TestCase
     protected int $requestStore = 1;
 
     /** @var array<string, array{paymentId: string, incrementId?: string, state?: string, method?: string, storeId?: int, paid?: bool,
-     *     storedStatus?: string, storedStatusOf?: string}> Defaults: state new, method monei_card, store 1, no
-     *     invoice. The last
+     *     storedStatus?: string, storedStatusOf?: string, paymentMode?: string}> Defaults: state new, method
+     *     monei_card, store 1, no invoice, no stored payment mode. The last
      *     payment status that the processor stored is of paymentId unless storedStatusOf names another */
     protected array $orders = [];
 
@@ -177,6 +177,7 @@ abstract class VerifierTestCase extends TestCase
         $payment->method('getAdditionalInformation')->willReturnMap([
             ['monei_payment_id', $data['storedStatusOf'] ?? $data['paymentId'] ?? null],
             ['monei_payment_status', $data['storedStatus'] ?? null],
+            ['monei_payment_mode', $data['paymentMode'] ?? null],
         ]);
         $order->method('getPayment')->willReturn($payment);
 

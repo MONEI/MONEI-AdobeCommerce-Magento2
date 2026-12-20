@@ -22,11 +22,15 @@ use Magento\Store\Model\StoreManagerInterface;
 use Monei\MoneiPayment\Api\Config\MoneiGoogleApplePaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Service\VerifyApplePayDomainInterface;
+use Monei\MoneiPayment\Service\Agent\AgentRegistration;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
+use Monei\MoneiPayment\Service\Connect\CallbackUrl;
 use Monei\MoneiPayment\Service\Logger;
+use Throwable;
 
 /**
- * Observer for system configuration changes to automatically verify Apple Pay domain
+ * Observer for system configuration changes: re-register the AgentShops after a mode change, and verify the Apple
+ * Pay domain
  */
 class ConfigChangeObserver implements ObserverInterface
 {
@@ -66,6 +70,16 @@ class ConfigChangeObserver implements ObserverInterface
     private $moneiConfig;
 
     /**
+     * @var CallbackUrl
+     */
+    private $callbackUrl;
+
+    /**
+     * @var AgentRegistration
+     */
+    private $agentRegistration;
+
+    /**
      * @param ScopeConfigInterface $scopeConfig
      * @param MoneiGoogleApplePaymentModuleConfigInterface $googleAppleConfig
      * @param VerifyApplePayDomainInterface $verifyApplePayDomain
@@ -73,6 +87,8 @@ class ConfigChangeObserver implements ObserverInterface
      * @param Logger $logger
      * @param MoneiApiClient $apiClient
      * @param MoneiPaymentModuleConfigInterface $moneiConfig
+     * @param CallbackUrl $callbackUrl
+     * @param AgentRegistration $agentRegistration
      */
     public function __construct(
         ScopeConfigInterface $scopeConfig,
@@ -81,7 +97,9 @@ class ConfigChangeObserver implements ObserverInterface
         StoreManagerInterface $storeManager,
         Logger $logger,
         MoneiApiClient $apiClient,
-        MoneiPaymentModuleConfigInterface $moneiConfig
+        MoneiPaymentModuleConfigInterface $moneiConfig,
+        CallbackUrl $callbackUrl,
+        AgentRegistration $agentRegistration
     ) {
         $this->scopeConfig = $scopeConfig;
         $this->googleAppleConfig = $googleAppleConfig;
@@ -90,6 +108,8 @@ class ConfigChangeObserver implements ObserverInterface
         $this->logger = $logger;
         $this->apiClient = $apiClient;
         $this->moneiConfig = $moneiConfig;
+        $this->callbackUrl = $callbackUrl;
+        $this->agentRegistration = $agentRegistration;
     }
 
     /**
@@ -101,6 +121,10 @@ class ConfigChangeObserver implements ObserverInterface
     public function execute(Observer $observer): void
     {
         $changedPaths = $observer->getEvent()->getChangedPaths();
+        // Before the filter and the Apple Pay return below: neither applies to the mode.
+        if (in_array(MoneiPaymentModuleConfigInterface::MODE, $changedPaths, true)) {
+            $this->afterModeChange($observer);
+        }
 
         // Check if Monei payment configuration has been changed
         $moneiConfigChanged = false;
@@ -152,6 +176,26 @@ class ConfigChangeObserver implements ObserverInterface
             $this->logger->error('[ApplePay] Error during automatic domain verification: ' . $e->getMessage());
         } catch (\Exception $e) {
             $this->logger->error('[ApplePay] Unexpected error during automatic domain verification: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Register the new mode of each Connect scope with agent sales on at or below the saved scope
+     *
+     * @param Observer $observer
+     * @return void
+     */
+    private function afterModeChange(Observer $observer): void
+    {
+        $event = $observer->getEvent();
+        $scope = $this->callbackUrl->scope($event->getData('website'), $event->getData('store'));
+        if ($scope === null) {
+            return;
+        }
+        try {
+            $this->agentRegistration->afterModeChange(...$scope);
+        } catch (Throwable $e) {
+            $this->logger->error('[Agent] AgentShop registration after a mode change failed: ' . get_class($e));
         }
     }
 }

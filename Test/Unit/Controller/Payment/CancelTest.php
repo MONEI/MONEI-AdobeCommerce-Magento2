@@ -114,6 +114,7 @@ class CancelTest extends TestCase
             ->expects($this->once())
             ->method('getLastRealOrder')
             ->willReturn($this->_orderMock);
+        $this->_orderMock->method('getEntityId')->willReturn(42);
 
         // Order should be canceled
         $this
@@ -152,5 +153,30 @@ class CancelTest extends TestCase
         $result = $this->_cancelController->execute();
 
         $this->assertSame($this->_resultRedirectMock, $result);
+    }
+
+    /**
+     * A buyer who returns with no checkout session gets an empty order. Saving it threw
+     * "Please provide payment for the order." and answered the buyer with a 500.
+     *
+     * @return void
+     */
+    public function testExecuteWithNoSessionOrderLeavesOrdersAloneAndRedirectsToTheCart(): void
+    {
+        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->_orderMock);
+        $this->_orderMock->method('getEntityId')->willReturn(null);
+
+        $this->_orderMock->expects($this->never())->method('cancel');
+        $this->_orderRepositoryMock->expects($this->never())->method('save');
+        $this->_checkoutSessionMock->expects($this->never())->method('restoreQuote');
+        $this->_messageManagerMock->expects($this->never())->method('addNoticeMessage');
+        $this
+            ->_resultRedirectMock
+            ->expects($this->once())
+            ->method('setPath')
+            ->with('checkout/cart')
+            ->willReturnSelf();
+
+        $this->assertSame($this->_resultRedirectMock, $this->_cancelController->execute());
     }
 }

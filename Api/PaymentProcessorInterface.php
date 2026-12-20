@@ -16,6 +16,12 @@ namespace Monei\MoneiPayment\Api;
  */
 interface PaymentProcessorInterface
 {
+    /** The payment comes from the verified MONEI callback */
+    public const SOURCE_CALLBACK = 'callback';
+
+    /** The module fetched the payment itself: the return page, the pending-orders cron */
+    public const SOURCE_FETCH = 'fetch';
+
     /**
      * Process payment with locking to prevent race conditions
      *
@@ -24,13 +30,15 @@ interface PaymentProcessorInterface
      * @param array $paymentData Payment data from MONEI
      * @param int|null $orderEntityId The order a caller already resolved (a callback: in the request's website);
      *     else the order is found by increment ID
+     * @param string $source SOURCE_CALLBACK or SOURCE_FETCH. Only the verified callback settles an agent order.
      * @return PaymentProcessingResultInterface
      */
     public function process(
         string $orderId,
         string $paymentId,
         array $paymentData,
-        ?int $orderEntityId = null
+        ?int $orderEntityId = null,
+        string $source = self::SOURCE_FETCH
     ): PaymentProcessingResultInterface;
 
     /**

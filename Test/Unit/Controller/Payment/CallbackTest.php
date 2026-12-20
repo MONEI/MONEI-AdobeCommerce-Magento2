@@ -69,7 +69,8 @@ class CallbackTest extends VerifierTestCase
      * Bug: the handler processes the request body, not the payment MONEI answers, so a forged body settles the
      * order; or the fetched payment never reaches the processor; or the processor looks the increment id up again
      * across all stores instead of changing the order the verifier checked; or processing it (the order email, the
-     * vault token) fetches it again through GetPayment.
+     * vault token) fetches it again through GetPayment; or the callback is not marked as the verified callback, so
+     * no agent order is ever paid.
      */
     public function testAFetchedSucceededPaymentReachesTheProcessor(): void
     {
@@ -80,12 +81,17 @@ class CallbackTest extends VerifierTestCase
         $result = $this->createMock(PaymentProcessingResultInterface::class);
         $result->method('isSuccess')->willReturn(true);
         $this->paymentProcessor->expects($this->once())->method('process')
-            ->willReturnCallback(function (string $orderId, string $paymentId, array $payment, ?int $entityId) use (
-                $result
-            ) {
+            ->willReturnCallback(function (
+                string $orderId,
+                string $paymentId,
+                array $payment,
+                ?int $entityId,
+                string $source
+            ) use ($result) {
+                // Only the verified callback settles an agent order.
                 $this->assertSame(
-                    ['000000101', self::ID, 'SUCCEEDED', 'Transaction approved', 7],
-                    [$orderId, $paymentId, $payment['status'], $payment['statusMessage'], $entityId]
+                    ['000000101', self::ID, 'SUCCEEDED', 'Transaction approved', 7, 'callback'],
+                    [$orderId, $paymentId, $payment['status'], $payment['statusMessage'], $entityId, $source]
                 );
                 $apiClient = $this->createMock(MoneiApiClient::class);
                 $apiClient->expects($this->never())->method('getMoneiSdk');

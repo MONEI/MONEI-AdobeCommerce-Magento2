@@ -13,6 +13,7 @@ namespace Monei\MoneiPayment\Service\Api;
 
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Url;
+use Magento\Payment\Model\InfoInterface;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\ApiException;
 use Monei\Model\Address;
@@ -20,9 +21,12 @@ use Monei\Model\CreatePaymentRequest;
 use Monei\Model\Payment;
 use Monei\Model\PaymentBillingDetails;
 use Monei\Model\PaymentCustomer;
+use Monei\Model\PaymentPaymentMethodBizumInput;
+use Monei\Model\PaymentPaymentMethodInput;
 use Monei\Model\PaymentShippingDetails;
 use Monei\Model\PaymentTransactionType;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
+use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Model\Config\Source\TypeOfPayment;
@@ -165,6 +169,57 @@ class CreatePayment extends AbstractApiService implements CreatePaymentInterface
             },
             $data
         );
+    }
+
+    /**
+     * Create the payment of an agent order: always SALE, no auto recovery, one payment method
+     *
+     * Keys are the snake_case keys that `execute()` reads, plus `payment_method.bizum.phone_number` for a Bizum push.
+     * MONEI matches the agent checkout on the metadata keys, so they are sent as given, not snake-cased.
+     * The caller maps each create error by its HTTP status and body, so an `ApiException` and a transport error
+     * reach it unchanged, and a stale customer is not retried.
+     *
+     * @param array $data
+     * @return Payment
+     * @throws ApiException
+     * @throws LocalizedException When a required parameter is missing; nothing was sent
+     */
+    public function submitAgentPayment(array $data): Payment
+    {
+        $this->validateParams($data, $this->requiredArguments);
+        $paymentRequest = $this->buildPaymentRequest($data);
+        $paymentRequest->setTransactionType(PaymentTransactionType::SALE);
+        $paymentRequest->setAutoRecover(false);
+        $bizumPhone = $data['payment_method']['bizum']['phone_number'] ?? null;
+        if ($bizumPhone !== null) {
+            $paymentRequest->setPaymentMethod(new PaymentPaymentMethodInput([
+                'bizum' => new PaymentPaymentMethodBizumInput(['phone_number' => $bizumPhone]),
+            ]));
+        }
+
+        $this->logger->logApiRequest('createAgentPayment', $data);
+        $payment = $this->apiClient->getMoneiSdk()->payments->create($paymentRequest);
+        $this->logger->logApiResponse('createAgentPayment', $this->apiClient->convertResponseToArray($payment));
+
+        return $payment;
+    }
+
+    /**
+     * Store the mode of a created payment in the additional information of the quote or order payment it pays
+     *
+     * @param Payment $payment The created payment
+     * @param InfoInterface $paymentInfo
+     * @return void
+     */
+    public static function storePaymentMode(Payment $payment, InfoInterface $paymentInfo): void
+    {
+        $livemode = $payment->getLivemode();
+        if (is_bool($livemode)) {
+            $paymentInfo->setAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE, $livemode ? 'live' : 'test');
+            return;
+        }
+        // A mode left from an earlier payment of this quote would let that payment's callbacks settle the order.
+        $paymentInfo->unsAdditionalInformation(PaymentInfoInterface::PAYMENT_MODE);
     }
 
     /**

@@ -21,6 +21,7 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Payment\Model\MethodInterface;
 use Magento\Quote\Model\Quote;
 use Magento\Sales\Api\Data\OrderInterface;
+use Magento\Sales\Api\OrderPaymentRepositoryInterface;
 use Magento\Sales\Model\Order\Address;
 use Magento\Sales\Model\Order\Payment;
 use Magento\Sales\Model\Order;
@@ -128,6 +129,18 @@ class RedirectTest extends TestCase
     private $_customerServiceMock;
 
     /**
+     * @var OrderPaymentRepositoryInterface|MockObject
+     */
+    private $orderPaymentRepository;
+
+    /**
+     * The order payment row as the database holds it
+     *
+     * @var Payment|MockObject
+     */
+    private $storedPayment;
+
+    /**
      * Set up test environment
      *
      * @return void
@@ -146,6 +159,9 @@ class RedirectTest extends TestCase
         $this->_moneiPaymentMock = $this->createMock(MoneiPayment::class);
         $this->_nextActionMock = $this->createMock(PaymentNextAction::class);
         $this->_customerServiceMock = $this->createMock(CustomerServiceInterface::class);
+        $this->orderPaymentRepository = $this->createMock(OrderPaymentRepositoryInterface::class);
+        $this->storedPayment = $this->createMock(Payment::class);
+        $this->orderPaymentRepository->method('get')->with(456)->willReturn($this->storedPayment);
 
         $storeMock = $this->createMock(StoreInterface::class);
         $storeMock->method('getId')->willReturn(2);
@@ -177,6 +193,7 @@ class RedirectTest extends TestCase
 
         // Configure payment mock
         $this->_paymentMock->method('getMethodInstance')->willReturn($this->_paymentMethodMock);
+        $this->_paymentMock->method('getEntityId')->willReturn(456);
 
         $this->_controller = new RedirectController(
             $this->_checkoutSessionMock,
@@ -184,7 +201,8 @@ class RedirectTest extends TestCase
             $this->_resultRedirectMock,
             $this->_paymentMethodCodeMapperMock,
             $this->_customerServiceMock,
-            $storeManagerMock
+            $storeManagerMock,
+            $this->orderPaymentRepository
         );
     }
 
@@ -317,6 +335,36 @@ class RedirectTest extends TestCase
 
         // Assert redirect is returned
         $this->assertSame($this->_resultRedirectMock, $result);
+    }
+
+    /**
+     * Bug: the order keeps no mode of its payment, so after the merchant switches test to live, the payment's signed
+     * callback is refused and the paid order never settles.
+     * Bug: a save of the order's copy, loaded before the create call, drops the PENDING status that an earlier
+     * payment of this order stored meanwhile; its SUCCEEDED callback then leaves the processing order uninvoiced.
+     */
+    public function testTheStoredOrderPaymentSavesTheModeOfTheCreatedPayment(): void
+    {
+        $this->_createPaymentMock->method('execute')
+            ->willReturn(new MoneiPayment(['id' => 'pay_1', 'livemode' => false]));
+        $this->_resultRedirectMock->method('setPath')->willReturnSelf();
+        $stored = ['monei_payment_status' => 'PENDING'];
+        $this->storedPayment->method('setAdditionalInformation')->willReturnCallback(
+            function ($key, $value) use (&$stored) {
+                $stored[$key] = $value;
+                return $this->storedPayment;
+            }
+        );
+        $saved = null;
+        $this->orderPaymentRepository->expects($this->once())->method('save')->with($this->storedPayment)
+            ->willReturnCallback(function ($payment) use (&$stored, &$saved) {
+                $saved = $stored;
+                return $payment;
+            });
+
+        $this->_controller->execute();
+
+        $this->assertSame(['monei_payment_status' => 'PENDING', 'monei_payment_mode' => 'test'], $saved);
     }
 
     /**

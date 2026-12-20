@@ -17,6 +17,7 @@ use Monei\MoneiPayment\Service\Connect\Broker;
 use Monei\MoneiPayment\Service\Connect\ConnectService;
 use Monei\MoneiPayment\Service\Connect\LockedCredentials;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\RegistrationFakes;
 use PHPUnit\Framework\MockObject\MockObject;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
@@ -25,11 +26,13 @@ use PHPUnit\Framework\TestCase;
 /**
  * ConnectService: the single-use state, the test call of each new key, and the switch of one scope's credentials.
  *
+ * The AgentRegistration is real (RegistrationFakes); its committed config rows are the rows of ConfigFake.
  * Every test names the bug it catches.
  */
 class ConnectServiceTest extends TestCase
 {
     use ConfigFake;
+    use RegistrationFakes;
 
     private const NOW = 1700000000;
     private const STATE = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -91,6 +94,8 @@ class ConnectServiceTest extends TestCase
         });
         $this->apiClient->expects($this->never())->method('getMoneiSdk');
         $this->cacheTypeList = $this->createMock(TypeListInterface::class);
+        $this->setUpRegistrationFakes();
+        $this->db->rows = &$this->config;
     }
 
     private function service(MemoryFlagStore $flags): ConnectService
@@ -132,7 +137,8 @@ class ConnectServiceTest extends TestCase
             $dateTime,
             $this->createMock(Logger::class),
             $locked,
-            $storeManager
+            $storeManager,
+            $this->registration()
         );
     }
 
@@ -586,6 +592,25 @@ class ConnectServiceTest extends TestCase
     }
 
     /**
+     * Contract test 18. Bug: with Apple Pay off, a key switch leaves MONEI signing with the old key: the
+     * re-register sits inside the Apple Pay host loop, or skips a switched mode.
+     */
+    public function testAKeySwitchWithApplePayOffReRegistersEachSwitchedModeWithItsNewKey(): void
+    {
+        $store = $this->manualStore();
+        $this->config[self::SCOPE . 'agent_enabled'] = '1';
+        $this->exchangeAnswer = ['live' => self::keys('live', 'acc-live'), 'test' => self::keys('test', 'acc-test-new')];
+
+        $this->service($store)->complete(self::STATE, 'the-code');
+
+        $this->assertSame([], $this->applePay);
+        $this->assertSame(
+            [['mk_live_new', '{"installPrefix":"","enabled":true}'], ['mk_test_new', '{"installPrefix":"","enabled":true}']],
+            array_map(fn (array $put): array => [$put['headers']['Authorization'], $put['body']], $this->puts())
+        );
+    }
+
+    /**
      * Bug: a first connect of website 1 (no keys anywhere yet) registers a store view of website 2, which keeps
      * no key from this connect.
      */
@@ -667,6 +692,60 @@ class ConnectServiceTest extends TestCase
     }
 
     /**
+     * Contract test 18. Bug: Disconnect clears the key before the deregister, so MONEI keeps advertising a shop
+     * whose calls fail; or it leaves agent sales on, so a later connect registers without the merchant's choice.
+     */
+    public function testDisconnectDeregistersBeforeTheKeyIsClearedAndTurnsAgentSalesOff(): void
+    {
+        $this->config = [
+            self::SCOPE . 'test_api_key' => 'mk_test_site',
+            self::SCOPE . 'test_signing_secret' => 'mksec_test_site',
+            self::SCOPE . 'agent_enabled' => '1',
+        ];
+        $this->register('websites', 1, 'test', '');
+        $keysAtPut = [];
+        $this->server = function (array $request) use (&$keysAtPut): array {
+            $keysAtPut[] = $this->config[self::SCOPE . 'test_api_key'];
+
+            return ($this->monei(200))($request);
+        };
+
+        $result = $this->service(new MemoryFlagStore())->disconnect('websites', 1);
+
+        $this->assertSame(['mk_test_site'], $keysAtPut);
+        $this->assertSame(['{"installPrefix":"","enabled":false}'], array_column($this->puts(), 'body'));
+        $this->assertSame(
+            ['', '0', []],
+            [$this->config[self::SCOPE . 'test_api_key'], $this->config[self::SCOPE . 'agent_enabled'], $result['advertised']]
+        );
+    }
+
+    /**
+     * Contract "Registration" rule 4. Bug: a Disconnect at the default scope turns agent sales off for a connected
+     * website that inherits the toggle, but MONEI keeps advertising that website's AgentShop, whose calls now fail.
+     */
+    public function testDisconnectDeregistersAConnectedChildThatInheritsTheToggle(): void
+    {
+        $this->config = [
+            'default/0/payment/monei/test_api_key' => 'mk_test_default',
+            'default/0/payment/monei/test_signing_secret' => 'mksec_test_default',
+            'default/0/payment/monei/agent_enabled' => '1',
+            'websites/2/payment/monei/test_api_key' => 'mk_test_site2',
+            'websites/2/payment/monei/test_signing_secret' => 'mksec_test_site2',
+        ];
+        $this->register('default', 0, 'test', '');
+        $this->register('websites', 2, 'test', '');
+
+        $this->service(new MemoryFlagStore())->disconnect('default', 0);
+
+        $this->assertSame(['mk_test_default', 'mk_test_site2'], $this->authorizations());
+        $this->assertSame(
+            ['{"installPrefix":"","enabled":false}', '{"installPrefix":"","enabled":false}'],
+            array_column($this->puts(), 'body')
+        );
+    }
+
+    /**
      * Bug: a dismissed invitation to connect comes back, or one admin's dismissal hides it from every admin.
      */
     public function testTheNoticeIsDismissedPerAdmin(): void
@@ -694,7 +773,7 @@ class ConnectServiceTest extends TestCase
         $disconnected = $this->service(new MemoryFlagStore())->disconnect('websites', 1);
 
         $this->assertSame([['live', 'locked']], self::codes($result));
-        $this->assertSame(['cleared' => ['test'], 'locked' => ['live']], $disconnected);
+        $this->assertSame(['cleared' => ['test'], 'locked' => ['live'], 'advertised' => []], $disconnected);
         $this->assertSame(['mk_live_old', ''], [$this->config[self::SCOPE . 'production_api_key'], $this->config[self::SCOPE . 'test_api_key']]);
     }
 }

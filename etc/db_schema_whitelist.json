@@ -32,5 +32,28 @@
       "PRIMARY": true,
       "MONEI_CUSTOMER_CUSTOMER_ID_ACCOUNT_ID_MODE": true
     }
+  },
+  "monei_agent_attempt": {
+    "column": {
+      "checkout_id": true,
+      "attempt": true,
+      "order_entity_id": true,
+      "increment_id": true,
+      "store_id": true,
+      "mode": true,
+      "amount": true,
+      "currency": true,
+      "method": true,
+      "lines_fingerprint": true,
+      "state": true,
+      "started_at": true,
+      "result": true
+    },
+    "index": {
+      "MONEI_AGENT_ATTEMPT_ORDER_ENTITY_ID": true
+    },
+    "constraint": {
+      "PRIMARY": true
+    }
   }
 }

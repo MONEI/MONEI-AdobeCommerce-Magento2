@@ -244,10 +244,52 @@ class MoneiApiClient
      */
     public function createSdkForApiKey(string $apiKey): MoneiClient
     {
-        $monei = new MoneiClient($apiKey, new Configuration());
+        $config = new Configuration();
+        $config->setHost($this->apiBaseUrl());
+        $monei = new MoneiClient($apiKey, $config);
         $monei->setUserAgent($this->getUserAgent());
 
         return $monei;
+    }
+
+    /**
+     * Create a MONEI SDK client with a store's API key of a mode, not of the store's current mode
+     *
+     * Not cached: getMoneiSdk() keys its clients by store, for the current mode.
+     *
+     * @param int $storeId
+     * @param string $mode live or test
+     * @return MoneiClient
+     * @throws LocalizedException If the API key of the mode is not configured
+     */
+    public function getMoneiSdkForMode(int $storeId, string $mode): MoneiClient
+    {
+        $apiKey = $mode === 'test'
+            ? $this->moduleConfig->getTestApiKey($storeId)
+            : $this->moduleConfig->getProductionApiKey($storeId);
+        if ($apiKey === '') {
+            throw new LocalizedException(
+                __('MONEI API key is not configured. Please set it in the module configuration.')
+            );
+        }
+
+        return $this->createSdkForApiKey($apiKey);
+    }
+
+    /**
+     * Get the MONEI API base URL
+     *
+     * MONEI_API_ENVIRONMENT=dev (a PHP constant, else an environment variable) points it at the dev API.
+     *
+     * @return string
+     */
+    public function apiBaseUrl(): string
+    {
+        $environment = defined('MONEI_API_ENVIRONMENT')
+            ? constant('MONEI_API_ENVIRONMENT')
+            : getenv('MONEI_API_ENVIRONMENT');
+
+        return $environment === 'dev' ? 'https://api.monei-dev.com/v1' : (new Configuration())->getHost();
     }
 
     /**
@@ -358,7 +400,7 @@ class MoneiApiClient
      *
      * @return string User agent string with module, Magento, and PHP versions
      */
-    private function getUserAgent(): string
+    public function getUserAgent(): string
     {
         $magentoVersion = $this->productMetadata->getVersion();
         $phpVersion = phpversion();

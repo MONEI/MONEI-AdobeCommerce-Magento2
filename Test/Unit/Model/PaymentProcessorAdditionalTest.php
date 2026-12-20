@@ -2,6 +2,12 @@
 
 namespace Monei\MoneiPayment\Test\Unit\Model;
 
+use Magento\CatalogInventory\Api\StockConfigurationInterface;
+use Magento\CatalogInventory\Api\StockManagementInterface;
+use Magento\CatalogInventory\Api\StockStateInterface;
+use Magento\Framework\Module\Manager as ModuleManager;
+use Magento\Framework\ObjectManagerInterface;
+use Magento\Store\Model\StoreManagerInterface;
 use Magento\Framework\Api\SearchCriteriaBuilder;
 use Magento\Framework\Api\SearchCriteriaInterface;
 use Magento\Framework\Api\SearchResultsInterface;
@@ -37,9 +43,11 @@ use Monei\MoneiPayment\Model\PaymentProcessor;
 use Monei\MoneiPayment\Model\Service\PaymentAmountMatcher;
 use Monei\MoneiPayment\Model\Service\StatusCodeHandler;
 use Monei\MoneiPayment\Service\Order\CreateVaultPayment;
+use Monei\MoneiPayment\Service\Order\RestoredOrderStock;
 use Monei\MoneiPayment\Service\InvoiceService;
 use Monei\MoneiPayment\Service\Logger;
 use PHPUnit\Framework\MockObject\MockObject;
+use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\NoAgentOrders;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -47,6 +55,8 @@ use PHPUnit\Framework\TestCase;
  */
 class PaymentProcessorAdditionalTest extends TestCase
 {
+    use NoAgentOrders;
+
     /**
      * @var PaymentProcessor
      */
@@ -132,8 +142,32 @@ class PaymentProcessorAdditionalTest extends TestCase
      */
     private $paymentDtoMock;
 
+    /** @var ModuleManager|MockObject */
+    private $moduleManager;
+
+    /** @var ObjectManagerInterface|MockObject */
+    private $inventoryObjectManager;
+
+    /** @var StoreManagerInterface|MockObject */
+    private $storeManager;
+
+    /** @var StockManagementInterface|MockObject */
+    private $stockManagement;
+
+    /** @var StockConfigurationInterface|MockObject */
+    private $stockConfiguration;
+
+    /** @var StockStateInterface|MockObject */
+    private $stockState;
+
     protected function setUp(): void
     {
+        $this->moduleManager = $this->createMock(ModuleManager::class);
+        $this->inventoryObjectManager = $this->createMock(ObjectManagerInterface::class);
+        $this->storeManager = $this->createMock(StoreManagerInterface::class);
+        $this->stockManagement = $this->createMock(StockManagementInterface::class);
+        $this->stockConfiguration = $this->createMock(StockConfigurationInterface::class);
+        $this->stockState = $this->createMock(StockStateInterface::class);
         $this->objectManager = new ObjectManager($this);
 
         $this->orderRepository = $this->createMock(OrderRepositoryInterface::class);
@@ -165,7 +199,9 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             $this->paymentDtoFactory,
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
     }
 
@@ -257,7 +293,9 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             $this->paymentDtoFactory,
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         // Access the private method
@@ -447,7 +485,9 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             $customDtoFactory,
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this->expectException(LocalizedException::class);
@@ -542,7 +582,9 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             new PaymentDTOFactory(new StatusCodeHandler()),
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this->assertTrue($processor->processPaymentById($order, $paymentId));
@@ -583,7 +625,9 @@ class PaymentProcessorAdditionalTest extends TestCase
             $this->orderFactory,
             $this->createVaultPayment,
             new PaymentDTOFactory(new StatusCodeHandler()),
-            new PaymentAmountMatcher()
+            new PaymentAmountMatcher(),
+            $this->restoredOrderStock(),
+            $this->agentOrderWithNoRows()
         );
 
         $this->assertTrue($processor->processPaymentById($this->createMock(Order::class), 'af6029f80f5fc73a8ad2753eea0b1be0'));
@@ -725,6 +769,427 @@ class PaymentProcessorAdditionalTest extends TestCase
         // Verify result
         $this->assertTrue($result->isSuccessful());
         $this->assertEquals(Status::SUCCEEDED, $result->getStatus());
+    }
+
+    /**
+     * Bug: a restored cancelled order kept the stock its cancel released, so the shop sells the paid items again.
+     * With MSI, the cancel placed an order_canceled reservation; the restore places the same quantities negated as
+     * order_placed, and names a SKU whose salable quantity is now below zero.
+     */
+    public function testARestoredOrderPlacesAnOrderPlacedReservationWithMsi(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturnMap([['Magento_InventorySales', true]]);
+        $placed = [];
+        $objects = [
+            'Magento\InventorySales\Model\GetItemsToCancelFromOrderItem' => new class {
+                public function execute($item): array
+                {
+                    $qty = $item->getQtyOrdered() - max($item->getQtyShipped(), $item->getQtyInvoiced())
+                        - $item->getQtyCanceled();
+                    return [new class ($item->getSku(), (float) $qty) {
+                        private string $sku;
+                        private float $qty;
+                        public function __construct(string $sku, float $qty)
+                        {
+                            $this->sku = $sku;
+                            $this->qty = $qty;
+                        }
+                        public function getSku(): string
+                        {
+                            return $this->sku;
+                        }
+                        public function getQuantity(): float
+                        {
+                            return $this->qty;
+                        }
+                    }];
+                }
+            },
+            'Magento\InventorySalesApi\Api\PlaceReservationsForSalesEventInterface' => new class ($placed) {
+                private array $placed;
+                public function __construct(array &$placed)
+                {
+                    $this->placed = &$placed;
+                }
+                public function execute(array $items, $salesChannel, $salesEvent): void
+                {
+                    $this->placed[] = [$items, $salesChannel, $salesEvent->arguments, $salesEvent->extension];
+                }
+            },
+            'Magento\InventorySalesApi\Api\Data\SalesEventExtensionFactory' => new class {
+                public function create(array $arguments): array
+                {
+                    return $arguments;
+                }
+            },
+            'Magento\InventorySalesApi\Model\StockByWebsiteIdResolverInterface' => new class {
+                public function execute(int $websiteId)
+                {
+                    return new class {
+                        public function getStockId(): int
+                        {
+                            return 2;
+                        }
+                    };
+                }
+            },
+            // As on a real stack: SKU-1 sold its last unit, so its index row is not salable and MSI's salable qty is 0.
+            'Magento\InventorySalesApi\Model\GetStockItemDataInterface' => new class {
+                public function execute(string $sku, int $stockId): ?array
+                {
+                    return $stockId !== 2 ? null : [
+                        'SKU-1' => ['quantity' => 1.0, 'is_salable' => false],
+                        'SKU-2' => ['quantity' => 6.0, 'is_salable' => true],
+                    ][$sku];
+                }
+            },
+            'Magento\InventoryReservations\Model\ResourceModel\GetReservationsQuantity' => new class {
+                public function execute(string $sku, int $stockId): float
+                {
+                    return $sku === 'SKU-1' ? -2.0 : -1.0;
+                }
+            },
+            'Magento\InventoryConfigurationApi\Api\GetStockItemConfigurationInterface' => new class {
+                public function execute(string $sku, int $stockId)
+                {
+                    return new class {
+                        public function isManageStock(): bool
+                        {
+                            return true;
+                        }
+                        public function getMinQty(): float
+                        {
+                            return 0.0;
+                        }
+                    };
+                }
+            },
+            'Magento\InventorySalesApi\Api\GetProductSalableQtyInterface' => new class {
+                public function execute(string $sku, int $stockId): float
+                {
+                    return $sku === 'SKU-1' ? 0.0 : 5.0;
+                }
+            },
+        ];
+        $this->inventoryObjectManager->method('get')->willReturnCallback(function (string $type) use ($objects) {
+            return $objects[$type];
+        });
+        $this->inventoryObjectManager->method('create')->willReturnCallback(function (string $type, array $arguments) {
+            if ($type !== 'Magento\InventorySalesApi\Api\Data\SalesEventInterface') {
+                return $arguments;
+            }
+            return new class ($arguments) {
+                public array $arguments;
+                public $extension;
+                public function __construct(array $arguments)
+                {
+                    $this->arguments = $arguments;
+                }
+                public function setExtensionAttributes($extension): void
+                {
+                    $this->extension = $extension;
+                }
+            };
+        });
+        $website = $this->createMock(\Magento\Store\Model\Website::class);
+        $website->method('getCode')->willReturn('base');
+        $this->storeManager->method('getWebsite')->with(1)->willReturn($website);
+
+        $comments = $this->processSucceededPaymentForCancelledOrder();
+
+        $this->assertSame([[
+            [['sku' => 'SKU-1', 'qty' => -2.0], ['sku' => 'SKU-2', 'qty' => -1.0]],
+            ['data' => ['type' => 'website', 'code' => 'base']],
+            ['type' => 'order_placed', 'objectType' => 'order', 'objectId' => '42'],
+            ['data' => ['objectIncrementId' => '000000001']],
+        ]], $placed);
+        $this->assertContains(
+            'The restored order oversells these products: SKU-1. Their available quantity is now below zero.',
+            $comments
+        );
+    }
+
+    /**
+     * Bug: without MSI, a restored cancelled order kept the stock that the cancel's backItemQty() returned. The
+     * restore deducts it again, under the same conditions, even below zero, and names the oversold SKU.
+     */
+    public function testARestoredOrderDeductsTheLegacyStockAgain(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturnMap([[10, 1, -1.0], [11, 1, 3.0]]);
+
+        $comments = $this->processSucceededPaymentForCancelledOrder();
+
+        $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
+        $this->assertContains(
+            'The restored order oversells these products: SKU-1. Their available quantity is now below zero.',
+            $comments
+        );
+    }
+
+    /**
+     * Bug: an order that earlier module versions cancelled with the state only never released its stock; taking it
+     * back on restore deducts it twice.
+     */
+    public function testARestoredOrderWithoutCancelledItemsTakesNoStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+        $this->invoiceService->expects($this->once())->method('processInvoice');
+
+        $this->processSucceededPaymentForCancelledOrder(false);
+    }
+
+    /**
+     * Bug: without MSI, with "Set Items' Status to be In Stock When Order is Cancelled" off, the cancel returned no
+     * stock; a restore that deducts anyway counts the stock twice.
+     */
+    public function testARestoredOrderTakesNoLegacyStockThatTheCancelDidNotReturn(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(false);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+        $this->invoiceService->expects($this->once())->method('processInvoice');
+
+        $this->processSucceededPaymentForCancelledOrder();
+    }
+
+    /**
+     * Bug: without MSI, the restore deducts the configurable parent item too. The cancel returned stock for the child
+     * product only, so the parent product loses stock it never got back.
+     */
+    public function testARestoredOrderDeductsOnlyTheChildOfAConfigurableItem(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturnMap([[12, 1, 3.0], [11, 1, 3.0]]);
+
+        $this->processSucceededPaymentForCancelledOrder(true, true);
+
+        $this->assertSame([[12, -2.0, 1], [11, -1.0, 1]], $deducted);
+    }
+
+    /**
+     * Bug: an inventory error (an MSI class that changed, a stock row lock) ends the callback with an error: the paid
+     * order stays cancelled on every retry. The order is restored and invoiced, and the merchant is told to correct
+     * the stock.
+     *
+     * @dataProvider inventoryFailures
+     */
+    public function testAnInventoryErrorStillRestoresThePaidOrder(bool $isMsiEnabled): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn($isMsiEnabled);
+        $this->inventoryObjectManager->method('get')->willThrowException(new \Error('Class not found'));
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $this->stockManagement->method('backItemQty')->willThrowException(new \RuntimeException('Lock wait timeout'));
+        $this->invoiceService->expects($this->once())->method('processInvoice');
+
+        $comments = $this->processSucceededPaymentForCancelledOrder();
+
+        $this->assertContains(
+            'The stock of the restored items could not be taken back. Correct the stock by hand.',
+            $comments
+        );
+    }
+
+    public static function inventoryFailures(): array
+    {
+        return ['MSI, before the invoice' => [true], 'legacy, after the save' => [false]];
+    }
+
+    /**
+     * Bug: the invoice save commits the restored order, then the order save fails. A retry sees a paid order and
+     * does not restore it, so the stock that the cancel released is never taken back and the shop sells it again.
+     */
+    public function testAFailedOrderSaveAfterTheInvoiceStillTakesTheStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturn(3.0);
+        $this->invoiceService->method('processInvoice')->willReturn($this->createMock(Invoice::class));
+        $this->orderRepository->method('save')->willThrowException(new \RuntimeException('Deadlock found'));
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false);
+
+        $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
+    }
+
+    /**
+     * Bug: with no invoice, the order save is what commits the restore. When it fails, the order stays cancelled
+     * and the retry restores it again; stock taken before the save is taken a second time.
+     */
+    public function testAFailedOrderSaveWithNoInvoiceTakesNoStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+        $this->orderRepository->method('save')->willThrowException(new \RuntimeException('Deadlock found'));
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false);
+    }
+
+    /**
+     * Bug: invoice registration runs SetOrderStatusAfterInvoice, which saves the restored order; then the invoice
+     * save fails. A retry sees a processing order and does not restore it, so the stock is never taken back.
+     */
+    public function testAFailedInvoiceSaveAfterTheRestoreIsSavedStillTakesTheStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturn(3.0);
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false, Order::STATE_PROCESSING);
+
+        $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
+    }
+
+    /**
+     * Bug: an invoice that fails before any save leaves the order cancelled, and the retry restores it again; stock
+     * taken on the failure is taken a second time.
+     */
+    public function testAFailedInvoiceBeforeTheRestoreIsSavedTakesNoStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+
+        $this->processSucceededPaymentForCancelledOrder(true, false, false, Order::STATE_CANCELED);
+    }
+
+    /**
+     * Process a SUCCEEDED payment of 30.00 EUR for order 000000001 (entity 42, website 1), cancelled with its two
+     * items: 2 x SKU-1 (product 10) and 1 x SKU-2 (product 11). Unless cancelled by Magento, the order has only the
+     * canceled state: no item has a cancelled quantity. With a configurable item, SKU-1 is a configurable parent
+     * item whose child item is product 12.
+     *
+     * @param bool $isCancelledByMagento
+     * @param bool $hasConfigurable
+     * @param bool $succeeds
+     * @param string|null $savedStateOnInvoiceFailure When set, the invoice fails and a reload reads this order state
+     * @return string[] The comments added to the order
+     */
+    private function processSucceededPaymentForCancelledOrder(
+        bool $isCancelledByMagento = true,
+        bool $hasConfigurable = false,
+        bool $succeeds = true,
+        ?string $savedStateOnInvoiceFailure = null
+    ): array {
+        $state = Order::STATE_CANCELED;
+        $comments = [];
+        $items = [];
+        $lines = $hasConfigurable
+            ? [[5, 10, 'SKU-1', 2.0, 7], [7, 12, 'SKU-1', 2.0, null], [6, 11, 'SKU-2', 1.0, null]]
+            : [[5, 10, 'SKU-1', 2.0, null], [6, 11, 'SKU-2', 1.0, null]];
+        $byId = [];
+        foreach ($lines as [$itemId, $productId, $sku, $qty, $childId]) {
+            $canceled = $isCancelledByMagento ? $qty : 0.0;
+            $item = $this->createMock(\Magento\Sales\Model\Order\Item::class);
+            $item->method('getId')->willReturn($itemId);
+            $item->method('getProductId')->willReturn($productId);
+            $item->method('getSku')->willReturn($sku);
+            $item->method('getQtyOrdered')->willReturn($qty);
+            $item->method('getQtyShipped')->willReturn(0.0);
+            $item->method('getQtyInvoiced')->willReturn(0.0);
+            $item->method('getChildrenItems')->willReturnCallback(
+                function () use (&$byId, $childId) {
+                    return $childId === null ? [] : [$byId[$childId]];
+                }
+            );
+            $item->method('getQtyCanceled')->willReturnCallback(function () use (&$canceled) {
+                return $canceled;
+            });
+            $item->method('setQtyCanceled')->willReturnCallback(function ($value) use (&$canceled, $item) {
+                $canceled = $value;
+                return $item;
+            });
+            $items[] = $item;
+            $byId[$itemId] = $item;
+        }
+        $store = $this->createMock(\Magento\Store\Model\Store::class);
+        $store->method('getWebsiteId')->willReturn(1);
+        $order = $this->createMock(Order::class);
+        $order->method('loadByIncrementId')->willReturnSelf();
+        $order->method('getId')->willReturn(42);
+        $order->method('getEntityId')->willReturn(42);
+        $order->method('getIncrementId')->willReturn('000000001');
+        $order->method('getStoreId')->willReturn(1);
+        $order->method('getStore')->willReturn($store);
+        $order->method('getBaseGrandTotal')->willReturn(30.00);
+        $order->method('getBaseCurrencyCode')->willReturn('EUR');
+        $order->method('getAllItems')->willReturn($items);
+        $order->method('getPayment')->willReturn($this->createMock(OrderPaymentInterface::class));
+        $order->method('getState')->willReturnCallback(function () use (&$state) {
+            return $state;
+        });
+        $order->method('setState')->willReturnCallback(function ($newState) use (&$state, $order) {
+            $state = $newState;
+            return $order;
+        });
+        $order->method('addCommentToStatusHistory')->willReturnCallback(function ($comment) use (&$comments) {
+            $comments[] = (string) $comment;
+            return null;
+        });
+        $this->orderFactory->method('create')->willReturn($order);
+        if ($savedStateOnInvoiceFailure !== null) {
+            // Only a load from the database after the failure reads the saved state.
+            $hasFailed = false;
+            $this->invoiceService->method('processInvoice')->willReturnCallback(function () use (&$hasFailed) {
+                $hasFailed = true;
+                throw new LocalizedException(__('MONEI Payment Error: Deadlock found'));
+            });
+            $order->method('load')->willReturnCallback(
+                function () use (&$hasFailed, &$state, $savedStateOnInvoiceFailure, $order) {
+                    if ($hasFailed) {
+                        $state = $savedStateOnInvoiceFailure;
+                    }
+                    return $order;
+                }
+            );
+        }
+        $this->lockManager->method('lockOrder')->willReturn(true);
+        $this->paymentDtoFactory->method('createFromArray')->willReturn(PaymentDTO::fromArray(new StatusCodeHandler(), [
+            'id' => 'pay_1',
+            'status' => Status::SUCCEEDED,
+            'amount' => 3000,
+            'currency' => 'EUR',
+            'orderId' => '000000001',
+        ]));
+
+        $result = $this->paymentProcessor->process('000000001', 'pay_1', ['id' => 'pay_1']);
+
+        $this->assertSame($succeeds, $result->isSuccessful());
+
+        return $comments;
     }
 
     /**
@@ -1214,5 +1679,20 @@ class PaymentProcessorAdditionalTest extends TestCase
         // Verify result - the processor returns success for pending payments
         $this->assertTrue($result->isSuccessful());
         $this->assertEquals(Status::PENDING, $result->getStatus());
+    }
+
+    /**
+     * Stock of a restored order, over the inventory edges the test configures
+     */
+    private function restoredOrderStock(): RestoredOrderStock
+    {
+        return new RestoredOrderStock(
+            $this->moduleManager,
+            $this->inventoryObjectManager,
+            $this->storeManager,
+            $this->stockManagement,
+            $this->stockConfiguration,
+            $this->stockState
+        );
     }
 }

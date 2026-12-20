@@ -132,6 +132,21 @@
             <field id="mode">2</field>
           </depends>
         </field>
+        <field
+          id="agent_enabled"
+          translate="label comment"
+          type="select"
+          sortOrder="45"
+          showInDefault="1"
+          showInWebsite="1"
+          showInStore="1"
+        >
+          <label>Sell through AI agents</label>
+          <comment>AI shopping agents can buy from this shop through MONEI.</comment>
+          <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+          <frontend_model>Monei\MoneiPayment\Block\System\Config\Form\Field\AgentToggle</frontend_model>
+          <backend_model>Monei\MoneiPayment\Model\Config\Backend\AgentToggle</backend_model>
+        </field>
         <field id="heading2" translate="label" sortOrder="60" showInDefault="1" showInWebsite="1" showInStore="1">
           <label>Basic settings:</label>
           <frontend_model>Magento\Config\Block\System\Config\Form\Field\Heading</frontend_model>

@@ -26,6 +26,7 @@ use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Api\Service\Express\ExpressCheckoutInterface;
 use Monei\MoneiPayment\Model\Payment\Monei;
+use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Service\Quote\GetAddressDetailsByQuoteAddress;
 use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
@@ -375,6 +376,7 @@ class ExpressCheckout implements ExpressCheckoutInterface
             'method' => $methodCode,
             'additional_data' => ['monei_payment_id' => $paymentId],
         ]);
+        CreatePayment::storePaymentMode($payment, $quote->getPayment());
 
         $this->quoteRepository->save($quote);
 
@@ -610,6 +612,9 @@ class ExpressCheckout implements ExpressCheckoutInterface
     /**
      * Collect the carrier rates available for the address currently on the quote.
      *
+     * The rates are collected inside the totals, which first set the cart's weight
+     * and value: a rate request before them prices an empty package.
+     *
      * @param Quote $quote
      *
      * @return mixed[]
@@ -618,12 +623,16 @@ class ExpressCheckout implements ExpressCheckoutInterface
     {
         $shippingAddress = $quote->getShippingAddress();
         $shippingAddress->setCollectShippingRates(true);
-        $shippingAddress->collectShippingRates();
+        $this->recollectTotals($quote);
 
         $options = [];
 
         foreach ($shippingAddress->getGroupedAllShippingRates() as $rates) {
             foreach ($rates as $rate) {
+                // "Show Method if Not Applicable" adds an error rate with no price for a carrier that cannot ship.
+                if ($rate->getErrorMessage()) {
+                    continue;
+                }
                 $options[] = [
                     // The id must round-trip to setShippingMethod().
                     'id' => $rate->getCode(),
