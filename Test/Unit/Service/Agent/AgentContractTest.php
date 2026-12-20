@@ -161,6 +161,8 @@ class AgentContractTest extends TestCase
     {
         $this->setUpRegistrationFakes();
         $this->db->rows['default/0/payment/monei/agent_enabled'] = '1';
+        $this->db->rows['default/0/payment/monei/test_api_key'] = 'mk_test_default';
+        $this->cachedConfig['default/0/payment/monei/test_api_key'] = 'mk_test_default';
         $this->flags->set('monei_agent_registration_default_0_test', [
             'scope' => 'default',
             'scopeId' => 0,
