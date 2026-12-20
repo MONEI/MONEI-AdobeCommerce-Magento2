@@ -134,6 +134,13 @@ class RedirectTest extends TestCase
     private $orderPaymentRepository;
 
     /**
+     * The order payment row as the database holds it
+     *
+     * @var Payment|MockObject
+     */
+    private $storedPayment;
+
+    /**
      * Set up test environment
      *
      * @return void
@@ -153,6 +160,8 @@ class RedirectTest extends TestCase
         $this->_nextActionMock = $this->createMock(PaymentNextAction::class);
         $this->_customerServiceMock = $this->createMock(CustomerServiceInterface::class);
         $this->orderPaymentRepository = $this->createMock(OrderPaymentRepositoryInterface::class);
+        $this->storedPayment = $this->createMock(Payment::class);
+        $this->orderPaymentRepository->method('get')->with(456)->willReturn($this->storedPayment);
 
         $storeMock = $this->createMock(StoreInterface::class);
         $storeMock->method('getId')->willReturn(2);
@@ -184,6 +193,7 @@ class RedirectTest extends TestCase
 
         // Configure payment mock
         $this->_paymentMock->method('getMethodInstance')->willReturn($this->_paymentMethodMock);
+        $this->_paymentMock->method('getEntityId')->willReturn(456);
 
         $this->_controller = new RedirectController(
             $this->_checkoutSessionMock,
@@ -330,21 +340,23 @@ class RedirectTest extends TestCase
     /**
      * Bug: the order keeps no mode of its payment, so after the merchant switches test to live, the payment's signed
      * callback is refused and the paid order never settles.
+     * Bug: a save of the order's copy, loaded before the create call, drops the PENDING status that a callback of an
+     * earlier payment stored meanwhile; its SUCCEEDED callback then leaves the processing order uninvoiced.
      */
-    public function testTheOrderPaymentSavesTheModeOfTheCreatedPayment(): void
+    public function testTheStoredOrderPaymentSavesTheModeOfTheCreatedPayment(): void
     {
         $this->_createPaymentMock->method('execute')
             ->willReturn(new MoneiPayment(['id' => 'pay_1', 'livemode' => false]));
         $this->_resultRedirectMock->method('setPath')->willReturnSelf();
-        $stored = [];
-        $this->_paymentMock->method('setAdditionalInformation')->willReturnCallback(
+        $stored = ['monei_payment_status' => 'PENDING'];
+        $this->storedPayment->method('setAdditionalInformation')->willReturnCallback(
             function ($key, $value) use (&$stored) {
                 $stored[$key] = $value;
-                return $this->_paymentMock;
+                return $this->storedPayment;
             }
         );
         $saved = null;
-        $this->orderPaymentRepository->expects($this->once())->method('save')->with($this->_paymentMock)
+        $this->orderPaymentRepository->expects($this->once())->method('save')->with($this->storedPayment)
             ->willReturnCallback(function ($payment) use (&$stored, &$saved) {
                 $saved = $stored;
                 return $payment;
@@ -352,7 +364,7 @@ class RedirectTest extends TestCase
 
         $this->_controller->execute();
 
-        $this->assertSame(['monei_payment_mode' => 'test'], $saved);
+        $this->assertSame(['monei_payment_status' => 'PENDING', 'monei_payment_mode' => 'test'], $saved);
     }
 
     /**

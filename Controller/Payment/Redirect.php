@@ -139,8 +139,10 @@ class Redirect implements HttpGetActionInterface
 
         /** @var Payment $payment */
         $payment = $this->createPayment->execute($data);
-        CreatePayment::storePaymentMode($payment, $order->getPayment());
-        $this->orderPaymentRepository->save($order->getPayment());
+        // The order copy predates the create call: a payment of an earlier redirect of this order can settle meanwhile.
+        $orderPayment = $this->orderPaymentRepository->get((int) $order->getPayment()->getEntityId());
+        CreatePayment::storePaymentMode($payment, $orderPayment);
+        $this->orderPaymentRepository->save($orderPayment);
         $nextAction = $payment->getNextAction();
 
         if ($nextAction instanceof PaymentNextAction && $nextAction->getRedirectUrl()) {
