@@ -1161,11 +1161,18 @@ class PaymentProcessorAdditionalTest extends TestCase
         });
         $this->orderFactory->method('create')->willReturn($order);
         if ($savedStateOnInvoiceFailure !== null) {
-            // The reload reads the same mock: the state it holds after the failure is the saved one.
-            $this->invoiceService->method('processInvoice')->willReturnCallback(
-                function () use (&$state, $savedStateOnInvoiceFailure) {
-                    $state = $savedStateOnInvoiceFailure;
-                    throw new LocalizedException(__('MONEI Payment Error: Deadlock found'));
+            // Only a load from the database after the failure reads the saved state.
+            $hasFailed = false;
+            $this->invoiceService->method('processInvoice')->willReturnCallback(function () use (&$hasFailed) {
+                $hasFailed = true;
+                throw new LocalizedException(__('MONEI Payment Error: Deadlock found'));
+            });
+            $order->method('load')->willReturnCallback(
+                function () use (&$hasFailed, &$state, $savedStateOnInvoiceFailure, $order) {
+                    if ($hasFailed) {
+                        $state = $savedStateOnInvoiceFailure;
+                    }
+                    return $order;
                 }
             );
         }
