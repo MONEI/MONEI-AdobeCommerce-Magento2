@@ -612,6 +612,9 @@ class ExpressCheckout implements ExpressCheckoutInterface
     /**
      * Collect the carrier rates available for the address currently on the quote.
      *
+     * The rates are collected inside the totals, which first set the cart's weight
+     * and value: a rate request before them prices an empty package.
+     *
      * @param Quote $quote
      *
      * @return mixed[]
@@ -620,7 +623,7 @@ class ExpressCheckout implements ExpressCheckoutInterface
     {
         $shippingAddress = $quote->getShippingAddress();
         $shippingAddress->setCollectShippingRates(true);
-        $shippingAddress->collectShippingRates();
+        $this->recollectTotals($quote);
 
         $options = [];
 

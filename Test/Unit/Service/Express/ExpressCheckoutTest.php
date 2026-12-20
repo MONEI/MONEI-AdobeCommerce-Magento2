@@ -241,6 +241,70 @@ class ExpressCheckoutTest extends TestCase
     }
 
     /**
+     * Magento's shipping total sets the cart's weight on the address and then collects the rates.
+     * Rates requested before the totals priced an empty package, so a weight-based carrier quoted 0.00.
+     *
+     * @return void
+     */
+    public function testGetShippingOptionsPricesTheRatesWithTheCartPackage(): void
+    {
+        $weight = 0.0;
+        $rateWeight = null;
+
+        $address = $this
+            ->getMockBuilder(Address::class)
+            ->disableOriginalConstructor()
+            ->addMethods(['setCollectShippingRates', 'setShippingMethod'])
+            ->onlyMethods(['addData', 'collectShippingRates', 'getGroupedAllShippingRates'])
+            ->getMock();
+        $address->method('addData')->willReturnSelf();
+        $address->method('setCollectShippingRates')->willReturnSelf();
+        $address->method('setShippingMethod')->willReturnSelf();
+        $address->method('collectShippingRates')->willReturnCallback(
+            function () use ($address, &$weight, &$rateWeight) {
+                $rateWeight = $weight;
+
+                return $address;
+            }
+        );
+        $address->method('getGroupedAllShippingRates')->willReturnCallback(function () use (&$rateWeight) {
+            $rate = $this
+                ->getMockBuilder(Rate::class)
+                ->disableOriginalConstructor()
+                ->addMethods(['getCode', 'getCarrierTitle', 'getMethodTitle', 'getPrice', 'getErrorMessage'])
+                ->getMock();
+            $rate->method('getCode')->willReturn('tablerate_bestway');
+            $rate->method('getPrice')->willReturn(4.0 * $rateWeight);
+
+            return [[$rate]];
+        });
+
+        $quote = $this
+            ->getMockBuilder(Quote::class)
+            ->disableOriginalConstructor()
+            ->addMethods(['setTotalsCollectedFlag', 'getBaseGrandTotal', 'getBaseCurrencyCode'])
+            ->onlyMethods(
+                ['getId', 'hasItems', 'isVirtual', 'getShippingAddress', 'collectTotals', 'getExtensionAttributes']
+            )
+            ->getMock();
+        $quote->method('getId')->willReturn(1);
+        $quote->method('hasItems')->willReturn(true);
+        $quote->method('getShippingAddress')->willReturn($address);
+        $quote->method('setTotalsCollectedFlag')->willReturnSelf();
+        $quote->method('collectTotals')->willReturnCallback(function () use ($quote, $address, &$weight) {
+            $weight = 2.5;
+            $address->collectShippingRates();
+
+            return $quote;
+        });
+        $this->_sessionMock->method('getQuote')->willReturn($quote);
+
+        $result = json_decode($this->_service->getShippingOptions(json_encode(['country' => 'ES'])), true);
+
+        $this->assertSame(1000, $result['shippingOptions'][0]['amount']);
+    }
+
+    /**
      * An address no carrier serves must be rejected distinctly, so the wallet can
      * refuse it rather than display a total the server will not honour.
      *
