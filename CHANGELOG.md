@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.0 (2026-12-20)
+
+* feat: sell through AI agents (#108) ([77cb41d](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/77cb41d)), closes [#108](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/108)
+* chore: stop tracking internal plans (#107) ([43d1470](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/43d1470)), closes [#107](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/107)
+
 ## <small>2.6.2 (2026-11-27)</small>
 
 * fix(deps): require monei-php-sdk 2.18.3 for Connect on MONEI's demo store (#106) ([a05186c](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/a05186c)), closes [#106](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/106)
