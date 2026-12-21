@@ -71,3 +71,91 @@ jobs:
 
       - name: Static analysis
         run: composer analyze:standalone
+
+  marketplace:
+    name: Adobe Marketplace pre-check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          # Adobe's report names PHP 7.4.30, but its check does not flag PHP 8
+          # syntax (2.6.2 passed with it), and phpcs on 7.4 does. 8.3 gives
+          # the same errors as Adobe's 2.7.1 report.
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+
+      - name: Build the package
+        # The release zip's command (main.yml): only what a store installs.
+        run: |
+          git archive --format=zip --output=/tmp/package.zip HEAD
+          mkdir /tmp/package
+          unzip -q /tmp/package.zip -d /tmp/package
+
+      - name: Install the coding standard
+        # The version of Adobe's last report (2.7.1). Bump it when a new
+        # report names a newer one.
+        run: composer create-project --no-interaction --no-progress --no-dev magento/magento-coding-standard:25 /tmp/mcs
+
+      - name: Code Sniffer
+        # Adobe's command. --ignore-annotations: Adobe ignores phpcs:disable.
+        # Only errors block publishing, so warnings do not fail the job.
+        run: >-
+          /tmp/mcs/vendor/bin/phpcs --standard=Magento2 --extensions=php,phtml
+          --error-severity=10 --warning-severity=0 --ignore-annotations
+          /tmp/package
+
+      - name: No TODO or FIXME
+        # Adobe refuses "incomplete development indicators" in the package.
+        run: |
+          if grep -rnwE 'TODO|FIXME' /tmp/package; then
+            echo '::error::Remove TODO and FIXME from the shipped files.'
+            exit 1
+          fi
+
+  compile:
+    name: setup:di:compile (Magento 2.4.8-p5)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: bcmath, gd, intl, mbstring, pdo_mysql, soap, sockets, xsl, zip
+          coverage: none
+          tools: composer:v2
+
+      - name: Build the package
+        run: |
+          git archive --format=zip --output=/tmp/package.zip HEAD
+          mkdir /tmp/package
+          unzip -q /tmp/package.zip -d /tmp/package
+
+      - name: Install Magento with the package
+        env:
+          COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+        run: |
+          composer create-project --no-interaction --no-progress --no-install \
+            --repository-url=https://repo.magento.com/ \
+            magento/project-community-edition:2.4.8-p5 /tmp/magento
+          cd /tmp/magento
+          # Magento's pinned dependencies have advisories; this build only compiles.
+          composer config audit.block-insecure false
+          composer config repositories.monei path /tmp/package
+          composer require --no-interaction --no-update 'monei/module-monei-payment:*'
+          composer install --no-interaction --no-progress --prefer-dist
+
+      - name: Compile
+        # Adobe's installation test compiles in production mode. A build needs
+        # no database: module:enable writes app/etc/config.php.
+        working-directory: /tmp/magento
+        run: |
+          bin/magento module:enable --all
+          bin/magento setup:di:compile

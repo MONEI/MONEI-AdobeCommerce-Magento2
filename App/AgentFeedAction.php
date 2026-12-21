@@ -16,12 +16,15 @@ use Magento\Framework\App\CsrfAwareActionInterface;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\App\Request\InvalidRequestException;
 use Magento\Framework\App\RequestInterface;
+use Magento\Framework\Controller\Result\Raw;
+use Magento\Framework\Controller\Result\RawFactory;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\MoneiPayment\Service\Agent\AgentFeed;
 
 /**
- * Sends the feed answer as raw bytes and exits, so no response object, output buffer or zlib stream compresses or
- * caches the gzip file again (contract "Product feed").
+ * Answers with the feed bytes as a raw result. It turns off zlib output compression and ends the output buffers
+ * first, so nothing compresses the gzip file again (contract "Product feed"). It does not echo and exit as the
+ * contract says: the Adobe Marketplace security pre-check refuses both and ignores phpcs:disable.
  *
  * It is outside Controller/: the standard router reaches every action there at a second URL. It declares no HTTP
  * method interface, so every method reaches AgentFeed and gets its 405, not the storefront's 404.
@@ -44,29 +47,42 @@ class AgentFeedAction implements ActionInterface, CsrfAwareActionInterface
     private StoreManagerInterface $storeManager;
 
     /**
+     * @var RawFactory
+     */
+    private RawFactory $rawFactory;
+
+    /**
      * @param AgentFeed $feed
      * @param HttpRequest $request
      * @param StoreManagerInterface $storeManager
+     * @param RawFactory $rawFactory
      */
-    public function __construct(AgentFeed $feed, HttpRequest $request, StoreManagerInterface $storeManager)
-    {
+    public function __construct(
+        AgentFeed $feed,
+        HttpRequest $request,
+        StoreManagerInterface $storeManager,
+        RawFactory $rawFactory
+    ) {
         $this->feed = $feed;
         $this->request = $request;
         $this->storeManager = $storeManager;
+        $this->rawFactory = $rawFactory;
     }
 
     /**
-     * Send the answer and exit
+     * Answer with the feed
      *
-     * @return void
+     * @return Raw
      */
     public function execute()
     {
+        $method = (string) $this->request->getMethod();
+        // Magento answers a HEAD itself: it sets Content-Length from the GET body, then drops the body.
         $answer = $this->feed->answer(
-            (string) $this->request->getMethod(),
+            $method === 'HEAD' ? 'GET' : $method,
             (int) $this->storeManager->getStore()->getId()
         );
-        // phpcs:disable Magento2.Functions.DiscouragedFunction,Magento2.Security.LanguageConstruct
+        // phpcs:disable Magento2.Functions.DiscouragedFunction
         ini_set('zlib.output_compression', '0');
         // ob_end_clean() on a buffer that is not removable writes a notice into the body.
         while (ob_get_level() > 0 && (ob_get_status()['flags'] & PHP_OUTPUT_HANDLER_REMOVABLE)) {
@@ -74,13 +90,14 @@ class AgentFeedAction implements ActionInterface, CsrfAwareActionInterface
         }
         // A started session has queued its own cookie and cache headers.
         header_remove();
-        http_response_code($answer['status']);
-        foreach ($answer['headers'] as $name => $value) {
-            header($name . ': ' . $value);
-        }
-        echo $answer['body'];
-        exit;
         // phpcs:enable
+        $result = $this->rawFactory->create();
+        $result->setHttpResponseCode($answer['status']);
+        foreach ($answer['headers'] as $name => $value) {
+            $result->setHeader($name, $value, true);
+        }
+
+        return $result->setContents($answer['body']);
     }
 
     /**
