@@ -53,10 +53,12 @@ define([
   // and leave, the embedded card creates the MONEI payment once the card frame returned a token.
   var SUBMIT_URL = /\/payment-information|\/createmoneipaymentinsite/;
 
-  // The shipping step saves the address and method, then sets the new totals, without the totals loading
-  // flag. The totals are not settled while such a save is in flight.
-  var SHIPPING_SAVE_URL = /\/shipping-information/;
-  var pendingShippingSaves = 0;
+  // The shipping step save, the billing address save and a coupon apply or cancel change the totals, and the
+  // payment information read after them sets them. They set the totals loading flag late or never, and the
+  // checkout loader can be hidden early by a late stop of the step before, so count the requests themselves.
+  var TOTALS_CHANGE_URL = /\/shipping-information|\/billing-address|\/coupons(\/|\?|$)/;
+  var TOTALS_READ_URL = /\/payment-information/;
+  var pendingTotalsRequests = 0;
 
   // Magento payment method code -> contract payment methods and flow. The wallet gateway is listed for both
   // wallets and reported as applePay when selected. The "other payment methods" gateway opens the MONEI
@@ -134,7 +136,13 @@ define([
   };
 
   var isRecalculating = function () {
-    return totals.isLoading() || pendingShippingSaves > 0;
+    return totals.isLoading() || pendingTotalsRequests > 0;
+  };
+
+  var isTotalsRequest = function (options) {
+    var method = String(options.type || 'GET').toUpperCase();
+
+    return TOTALS_CHANGE_URL.test(options.url) || (method === 'GET' && TOTALS_READ_URL.test(options.url));
   };
 
   var isPaymentStepOpen = function () {
@@ -438,13 +446,14 @@ define([
     ) {
       return;
     }
-    // The count drops before the save's own callbacks set the totals, but they run in the same tick and the
-    // settle check runs in a later timer.
-    $(document).on('ajaxSend', function (event, xhr, settings) {
-      if (settings && SHIPPING_SAVE_URL.test(settings.url)) {
-        pendingShippingSaves++;
+    // A prefilter sees the requests sent with global: false too (the coupon and payment information ones). The
+    // count drops before the request's own callbacks set the totals or send the next request, but they run in the
+    // same tick and the settle check runs in a later timer.
+    $.ajaxPrefilter(function (options, originalOptions, xhr) {
+      if (isTotalsRequest(options)) {
+        pendingTotalsRequests++;
         xhr.always(function () {
-          pendingShippingSaves = Math.max(0, pendingShippingSaves - 1);
+          pendingTotalsRequests = Math.max(0, pendingTotalsRequests - 1);
         });
       }
     });
