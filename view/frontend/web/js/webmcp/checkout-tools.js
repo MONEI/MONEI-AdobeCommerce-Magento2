@@ -53,6 +53,11 @@ define([
   // and leave, the embedded card creates the MONEI payment once the card frame returned a token.
   var SUBMIT_URL = /\/payment-information|\/createmoneipaymentinsite/;
 
+  // The shipping step saves the address and method, then sets the new totals, without the totals loading
+  // flag. The totals are not settled while such a save is in flight.
+  var SHIPPING_SAVE_URL = /\/shipping-information/;
+  var pendingShippingSaves = 0;
+
   // Magento payment method code -> contract payment methods and flow. The wallet gateway is listed for both
   // wallets and reported as applePay when selected. The "other payment methods" gateway opens the MONEI
   // payment page with every method, so it stands for card only when the card gateway is not offered.
@@ -128,6 +133,10 @@ define([
     );
   };
 
+  var isRecalculating = function () {
+    return totals.isLoading() || pendingShippingSaves > 0;
+  };
+
   var isPaymentStepOpen = function () {
     return stepNavigator.steps().some(function (step) {
       return step.code === 'payment' && step.isVisible();
@@ -185,8 +194,12 @@ define([
         return {field: field.name || field.id, label: readLabel(field)};
       });
 
-    if (!isPaymentStepOpen() && !quote.isVirtual() && !quote.shippingMethod()) {
-      missing.push({field: 'shipping_method', label: 'Shipping method'});
+    // The totals get the shipping and its tax only when the shipping step is saved.
+    if (!isPaymentStepOpen() && !quote.isVirtual()) {
+      if (!quote.shippingMethod()) {
+        missing.push({field: 'shipping_method', label: 'Shipping method'});
+      }
+      missing.push({field: 'shipping_step', label: 'Shipping step: click Next'});
     }
     return missing;
   };
@@ -204,29 +217,23 @@ define([
   };
 
   /**
-   * @return {Promise<void>} Resolves once the totals are not loading, rejects after the timeout
+   * @return {Promise<void>} Resolves once the store is not recalculating, rejects after the timeout
    */
   var waitForSettledTotals = function () {
-    return new Promise(function (resolve, reject) {
-      if (!totals.isLoading()) {
-        resolve();
-        return;
-      }
-      var subscription;
-      var timer = setTimeout(function () {
-        subscription.dispose();
-        reject(new Error(RECALCULATING_MESSAGE));
-      }, SETTLE_TIMEOUT_MS);
+    var startedAt = Date.now();
 
-      // get-totals clears the flag just before it sets the new totals in the same callback. The promise
-      // resolves a microtask later, so the caller reads the new totals.
-      subscription = totals.isLoading.subscribe(function (isLoading) {
-        if (!isLoading) {
-          clearTimeout(timer);
-          subscription.dispose();
+    return new Promise(function (resolve, reject) {
+      var check = function () {
+        if (!isRecalculating()) {
           resolve();
+        } else if (Date.now() - startedAt >= SETTLE_TIMEOUT_MS) {
+          reject(new Error(RECALCULATING_MESSAGE));
+        } else {
+          setTimeout(check, POLL_MS);
         }
-      });
+      };
+
+      check();
     });
   };
 
@@ -290,7 +297,7 @@ define([
       return METHOD_CHANGED_MESSAGE;
     }
     renderer = findRenderer(selection.gateway);
-    if (totals.isLoading() || isRendererBusy(renderer)) {
+    if (isRecalculating() || isRendererBusy(renderer)) {
       return BUSY_MESSAGE;
     }
     missing = findMissingFields();
@@ -394,7 +401,7 @@ define([
       var gateway = findGatewayFor(method);
       var renderer = gateway ? findRenderer(gateway) : null;
 
-      if (totals.isLoading() || (current.method && isRendererBusy(findRenderer(current.gateway)))) {
+      if (isRecalculating() || (current.method && isRendererBusy(findRenderer(current.gateway)))) {
         return Promise.resolve({error: BUSY_MESSAGE});
       }
       if (!renderer) {
@@ -431,6 +438,16 @@ define([
     ) {
       return;
     }
+    // The count drops before the save's own callbacks set the totals, but they run in the same tick and the
+    // settle check runs in a later timer.
+    $(document).on('ajaxSend', function (event, xhr, settings) {
+      if (settings && SHIPPING_SAVE_URL.test(settings.url)) {
+        pendingShippingSaves++;
+        xhr.always(function () {
+          pendingShippingSaves = Math.max(0, pendingShippingSaves - 1);
+        });
+      }
+    });
     monei.registerCheckoutTools(adapter);
   };
 });
