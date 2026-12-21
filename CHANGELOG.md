@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>2.7.2 (2026-12-21)</small>
+
+* fix: send the agent feed without echo and exit (#110) ([f0ef1e2](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/f0ef1e2)), closes [#110](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/110)
+
 ## <small>2.7.1 (2026-12-21)</small>
 
 * fix: drop the monei.js v1 script from the redirect template (#109) ([5148471](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/5148471)), closes [#109](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/109)
