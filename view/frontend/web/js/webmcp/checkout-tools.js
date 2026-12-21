@@ -20,8 +20,9 @@ define([
   'Magento_Checkout/js/model/totals',
   'Magento_Checkout/js/model/payment-service',
   'Magento_Checkout/js/model/step-navigator',
+  'Monei_MoneiPayment/js/webmcp/totals-requests',
   'moneijs'
-], function ($, registry, quote, totals, paymentService, stepNavigator, monei) {
+], function ($, registry, quote, totals, paymentService, stepNavigator, totalsRequests, monei) {
   'use strict';
 
   // getCheckout waits at most 10 s for settled totals, placeOrder at most 15 s for a clear reaction.
@@ -38,6 +39,7 @@ define([
   var NO_BUTTON_MESSAGE = 'The place order button is not available. Read the page.';
   var PAYMENT_STEP_MESSAGE = 'The payment step of the store checkout is not open. Complete the shipping step first.';
   var RECALCULATING_MESSAGE = 'The store checkout is still recalculating. Reload the page.';
+  var CARD_REFUSED_MESSAGE = 'The card step refused the order. Read the card fields on the page.';
   var NO_REACTION_RESULT = {
     status: 'unknown',
     message: 'No clear reaction from the store. Read the page and do not submit again.'
@@ -52,13 +54,6 @@ define([
   // Store requests that mean the order went to the store: the redirect methods save the payment information
   // and leave, the embedded card creates the MONEI payment once the card frame returned a token.
   var SUBMIT_URL = /\/payment-information|\/createmoneipaymentinsite/;
-
-  // The shipping step save, the billing address save and a coupon apply or cancel change the totals, and the
-  // payment information read after them sets them. They set the totals loading flag late or never, and the
-  // checkout loader can be hidden early by a late stop of the step before, so count the requests themselves.
-  var TOTALS_CHANGE_URL = /\/shipping-information|\/billing-address|\/coupons(\/|\?|$)/;
-  var TOTALS_READ_URL = /\/payment-information/;
-  var pendingTotalsRequests = 0;
 
   // Magento payment method code -> contract payment methods and flow. The wallet gateway stands for the one
   // wallet its renderer shows (readGatewayMethods). The "other payment methods" gateway opens the MONEI
@@ -157,13 +152,7 @@ define([
   };
 
   var isRecalculating = function () {
-    return totals.isLoading() || pendingTotalsRequests > 0;
-  };
-
-  var isTotalsRequest = function (options) {
-    var method = String(options.type || 'GET').toUpperCase();
-
-    return TOTALS_CHANGE_URL.test(options.url) || (method === 'GET' && TOTALS_READ_URL.test(options.url));
+    return totals.isLoading() || totalsRequests.hasPending();
   };
 
   var isPaymentStepOpen = function () {
@@ -351,16 +340,17 @@ define([
   };
 
   /**
-   * Resolve with the first reaction to the click.
+   * Click the place order button and resolve with the first reaction.
    *
    * A store request that submits the order: `submitted`, whatever the store answers later (its error then
    * shows on the page). Before that request, an error the checkout or the card step shows means the store
    * got nothing: `error`. A navigation: `submitted`.
    *
    * @param {string} gateway - The selected payment method code
+   * @param {HTMLElement} button - The place order button
    * @return {Promise<Object>} PlaceOrderResult
    */
-  var watchPlaceOrderReaction = function (gateway) {
+  var clickPlaceOrder = function (gateway, button) {
     var root = document.getElementById('method_' + gateway) || document;
     var cardError = root.querySelector('#monei-insite-card-error');
     var errorsBefore = readVisibleErrors(root);
@@ -401,6 +391,14 @@ define([
       $(document).on('ajaxSend', onAjaxSend);
       window.addEventListener('beforeunload', onLeave);
       window.addEventListener('pagehide', onLeave);
+      button.click();
+      // The card renderer locks its button before it asks the card frame for a token, and unlocks it in the
+      // same click when its own checks fail. Unlocked now means nothing was sent, also when the check shows the
+      // same error text as the attempt before.
+      if (!isSubmitted && gateway === CARD_GATEWAY && !isRendererBusy(findRenderer(gateway))) {
+        settle({status: 'error', message: readVisibleErrors(root)[0] || CARD_REFUSED_MESSAGE});
+        return;
+      }
       poller = setInterval(function () {
         var error;
 
@@ -446,16 +444,12 @@ define([
     placeOrder: function (expected) {
       var problem = findPlaceOrderProblem(expected);
       var gateway;
-      var reaction;
 
       if (problem) {
         return Promise.resolve({status: 'error', message: problem});
       }
       gateway = readSelection().gateway;
-      // Watching before the click, so no reaction is missed.
-      reaction = watchPlaceOrderReaction(gateway);
-      findPlaceOrderButton(gateway).click();
-      return reaction;
+      return clickPlaceOrder(gateway, findPlaceOrderButton(gateway));
     }
   };
 
@@ -467,17 +461,6 @@ define([
     ) {
       return;
     }
-    // A prefilter sees the requests sent with global: false too (the coupon and payment information ones). The
-    // count drops before the request's own callbacks set the totals or send the next request, but they run in the
-    // same tick and the settle check runs in a later timer.
-    $.ajaxPrefilter(function (options, originalOptions, xhr) {
-      if (isTotalsRequest(options)) {
-        pendingTotalsRequests++;
-        xhr.always(function () {
-          pendingTotalsRequests = Math.max(0, pendingTotalsRequests - 1);
-        });
-      }
-    });
     monei.registerCheckoutTools(adapter);
   };
 });
