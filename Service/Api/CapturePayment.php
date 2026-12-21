@@ -16,6 +16,7 @@ use Monei\Model\CapturePaymentRequest;
 use Monei\Model\Payment;
 use Monei\MoneiPayment\Api\Service\CapturePaymentInterface;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Service\Shared\MoneiAmount;
 use Monei\MoneiClient;
 
 /**
@@ -66,18 +67,15 @@ class CapturePayment extends AbstractApiService implements CapturePaymentInterfa
             }
         ]);
 
-        // Create capture request with SDK model
-        $captureRequest = new CapturePaymentRequest();
+        $amount = MoneiAmount::toMinorUnits((float) $data['amount']);
 
-        // Set amount in cents
-        if (isset($data['amount'])) {
-            $captureRequest->setAmount((int) ($data['amount'] * 100));
-        }
-
-        // Use standardized SDK call pattern with the executeMoneiSdkCall method
         return $this->executeMoneiSdkCall(
             'capturePayment',
-            function (MoneiClient $moneiSdk) use ($data, $captureRequest) {
+            function (MoneiClient $moneiSdk) use ($data, $amount) {
+                $authorized = (int) $moneiSdk->payments->get($data['paymentId'])->getAmount();
+                $captureRequest = new CapturePaymentRequest();
+                $captureRequest->setAmount(MoneiAmount::fitToPayable($amount, $authorized));
+
                 return $moneiSdk->payments->capture($data['paymentId'], $captureRequest);
             },
             $data

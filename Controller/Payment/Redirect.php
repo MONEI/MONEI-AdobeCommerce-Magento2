@@ -23,6 +23,7 @@ use Monei\Model\PaymentNextAction;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
+use Monei\MoneiPayment\Service\Shared\MoneiAmount;
 use Monei\MoneiPayment\Service\Shared\PaymentMethodCodeMapper;
 
 /**
@@ -110,7 +111,7 @@ class Redirect implements HttpGetActionInterface
         $order = $this->checkoutSession->getLastRealOrder();
 
         $data = [
-            'amount' => (int) ($order->getBaseGrandTotal() * 100),
+            'amount' => MoneiAmount::toMinorUnits((float) $order->getBaseGrandTotal()),
             'currency' => $order->getBaseCurrencyCode(),
             'orderId' => $order->getIncrementId(),
             'customer' => $this->getCustomerDetails($order),

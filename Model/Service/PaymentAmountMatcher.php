@@ -19,8 +19,8 @@ class PaymentAmountMatcher
     /**
      * Check the payment amount and currency against the order total
      *
-     * Payments are created in cents both with round() and with an (int) cast that
-     * truncates (19.99 * 100 gives 1998), so either conversion is a match.
+     * Payments are created with MoneiAmount::toMinorUnits(). Payments created before that
+     * truncated (19.99 * 100 gave 1998) and can still complete, so either conversion is a match.
      *
      * @param int $paymentAmountInCents
      * @param string $paymentCurrency
