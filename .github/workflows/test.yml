@@ -118,7 +118,7 @@ jobs:
           fi
 
   compile:
-    name: setup:di:compile (Magento 2.4.8)
+    name: setup:di:compile (Magento 2.4.8-p5)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -144,8 +144,10 @@ jobs:
         run: |
           composer create-project --no-interaction --no-progress --no-install \
             --repository-url=https://repo.magento.com/ \
-            magento/project-community-edition:2.4.8 /tmp/magento
+            magento/project-community-edition:2.4.8-p5 /tmp/magento
           cd /tmp/magento
+          # Magento's pinned dependencies have advisories; this build only compiles.
+          composer config audit.block-insecure false
           composer config repositories.monei path /tmp/package
           composer require --no-interaction --no-update 'monei/module-monei-payment:*'
           composer install --no-interaction --no-progress --prefer-dist
