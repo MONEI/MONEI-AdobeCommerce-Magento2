@@ -60,8 +60,8 @@ define([
   var TOTALS_READ_URL = /\/payment-information/;
   var pendingTotalsRequests = 0;
 
-  // Magento payment method code -> contract payment methods and flow. The wallet gateway is listed for both
-  // wallets and reported as applePay when selected. The "other payment methods" gateway opens the MONEI
+  // Magento payment method code -> contract payment methods and flow. The wallet gateway stands for the one
+  // wallet its renderer shows (readGatewayMethods). The "other payment methods" gateway opens the MONEI
   // payment page with every method, so it stands for card only when the card gateway is not offered.
   var GATEWAYS = {
     monei_card: {methods: ['card'], flow: 'embedded'},
@@ -71,6 +71,27 @@ define([
     monei_mbway_redirect: {methods: ['mbway'], flow: 'redirect'},
     monei_multibanco_redirect: {methods: ['multibanco'], flow: 'redirect'},
     monei: {methods: ['card'], flow: 'redirect'}
+  };
+
+  var WALLET_GATEWAY = 'monei_google_apple';
+
+  /**
+   * The methods a gateway stands for on this page. The wallet renderer (monei-google-apple-method.js) shows
+   * Apple Pay where the browser can pay with it, else Google Pay, and hides itself when that wallet is off.
+   * @param {string} gateway - Magento payment method code
+   * @return {string[]} Contract payment methods, empty when the renderer shows nothing
+   */
+  var readGatewayMethods = function (gateway) {
+    if (gateway !== WALLET_GATEWAY) {
+      return GATEWAYS[gateway].methods;
+    }
+    var config = (window.checkoutConfig.payment || {})[WALLET_GATEWAY] || {};
+    var isApplePaySupported = Boolean(window.ApplePaySession && window.ApplePaySession.canMakePayments());
+
+    if (isApplePaySupported) {
+      return config.isEnabledApplePay ? ['applePay'] : [];
+    }
+    return config.isEnabledGooglePay ? ['googlePay'] : [];
   };
 
   var toMoneiAmount = function (value) {
@@ -83,7 +104,7 @@ define([
     });
 
     return codes.filter(function (code) {
-      if (!GATEWAYS.hasOwnProperty(code)) {
+      if (!GATEWAYS.hasOwnProperty(code) || readGatewayMethods(code).length === 0) {
         return false;
       }
       return code !== REDIRECT_GATEWAY || codes.indexOf(CARD_GATEWAY) === -1;
@@ -94,7 +115,7 @@ define([
     var gateways = readAvailableGateways();
 
     for (var i = 0; i < gateways.length; i++) {
-      if (GATEWAYS[gateways[i]].methods.indexOf(method) !== -1) {
+      if (readGatewayMethods(gateways[i]).indexOf(method) !== -1) {
         return gateways[i];
       }
     }
@@ -113,7 +134,7 @@ define([
     if (!code || readAvailableGateways().indexOf(code) === -1) {
       return {gateway: code, method: null, isSavedCard: false};
     }
-    return {gateway: code, method: GATEWAYS[code].methods[0], isSavedCard: false};
+    return {gateway: code, method: readGatewayMethods(code)[0], isSavedCard: false};
   };
 
   var findRenderer = function (gateway) {
@@ -251,7 +272,7 @@ define([
     var paymentMethods = [];
 
     readAvailableGateways().forEach(function (gateway) {
-      GATEWAYS[gateway].methods.forEach(function (method) {
+      readGatewayMethods(gateway).forEach(function (method) {
         paymentMethods.push({method: method, flow: GATEWAYS[gateway].flow});
       });
     });
