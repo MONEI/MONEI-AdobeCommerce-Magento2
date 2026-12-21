@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>2.7.1 (2026-12-21)</small>
+
+* fix: drop the monei.js v1 script from the redirect template (#109) ([5148471](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/5148471)), closes [#109](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/109)
+
 ## 2.7.0 (2026-12-20)
 
 * feat: sell through AI agents (#108) ([77cb41d](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/77cb41d)), closes [#108](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/108)
