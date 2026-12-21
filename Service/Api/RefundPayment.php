@@ -17,6 +17,7 @@ use Monei\Model\PaymentRefundReason;
 use Monei\Model\RefundPaymentRequest;
 use Monei\MoneiPayment\Api\Service\RefundPaymentInterface;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Service\Shared\MoneiAmount;
 use Monei\MoneiClient;
 
 /**
@@ -78,21 +79,17 @@ class RefundPayment extends AbstractApiService implements RefundPaymentInterface
             }
         ]);
 
-        // Create refund request with SDK model
-        $refundRequest = new RefundPaymentRequest();
+        $amount = MoneiAmount::toMinorUnits((float) $data['amount']);
 
-        // Set amount in cents
-        if (isset($data['amount'])) {
-            $refundRequest->setAmount((int) ($data['amount'] * 100));
-        }
-
-        // Set refund reason using the SDK enum
-        $refundRequest->setRefundReason($data['refund_reason']);
-
-        // Use standardized SDK call pattern with the executeMoneiSdkCall method
         return $this->executeMoneiSdkCall(
             'refundPayment',
-            function (MoneiClient $moneiSdk) use ($data, $refundRequest) {
+            function (MoneiClient $moneiSdk) use ($data, $amount) {
+                $payment = $moneiSdk->payments->get($data['payment_id']);
+                $refundable = (int) $payment->getAmount() - (int) $payment->getRefundedAmount();
+                $refundRequest = new RefundPaymentRequest();
+                $refundRequest->setAmount(MoneiAmount::fitToPayable($amount, $refundable));
+                $refundRequest->setRefundReason($data['refund_reason']);
+
                 return $moneiSdk->payments->refund($data['payment_id'], $refundRequest);
             },
             $data

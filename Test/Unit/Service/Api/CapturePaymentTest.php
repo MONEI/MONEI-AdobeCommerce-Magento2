@@ -13,6 +13,7 @@ namespace Monei\MoneiPayment\Test\Unit\Service\Api;
 
 use Magento\Framework\Exception\LocalizedException;
 use Monei\Api\PaymentsApi;
+use Monei\Model\CapturePaymentRequest;
 use Monei\Model\Payment as MoneiPayment;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\CapturePayment;
@@ -115,6 +116,7 @@ class CapturePaymentTest extends TestCase
         $paymentResponse->method('getStatus')->willReturn('SUCCEEDED');
         $paymentResponse->method('getAmount')->willReturn($amount);
 
+        $this->_paymentsApiMock->method('get')->willReturn(new MoneiPayment(['amount' => $amount * 100]));
         $this
             ->_paymentsApiMock
             ->expects($this->once())
@@ -135,6 +137,37 @@ class CapturePaymentTest extends TestCase
         $result = $this->_capturePaymentService->execute($params);
 
         $this->assertSame($paymentResponse, $result);
+    }
+
+    /**
+     * Bug: 19.99 was captured as 1998, one cent less than the payment authorised. And a payment authorised at the
+     * truncated 1998 before the fix must still capture after the upgrade, not fail on a request for 1999.
+     *
+     * @dataProvider authorizedAmountProvider
+     */
+    public function testCaptureOf1999SendsWhatThePaymentAuthorised(int $authorized, int $expected): void
+    {
+        $this->_paymentsApiMock->method('get')->with('pay_1')->willReturn(new MoneiPayment(['amount' => $authorized]));
+        $this
+            ->_paymentsApiMock
+            ->expects($this->once())
+            ->method('capture')
+            ->with('pay_1', $this->callback(fn (CapturePaymentRequest $request) => $request->getAmount() === $expected))
+            ->willReturn(new MoneiPayment(['id' => 'pay_1']));
+
+        // Magento passes the order amount as a string.
+        $this->_capturePaymentService->execute(['paymentId' => 'pay_1', 'amount' => '19.99']);
+    }
+
+    /**
+     * @return array<string, array{int, int}>
+     */
+    public function authorizedAmountProvider(): array
+    {
+        return [
+            'payment created with the rounded amount' => [1999, 1999],
+            'payment created truncated, before the fix' => [1998, 1998],
+        ];
     }
 
     /**
@@ -195,6 +228,7 @@ class CapturePaymentTest extends TestCase
         // We won't set specific expectations for the error message since it's transformed internally
         $this->expectException(LocalizedException::class);
 
+        $this->_paymentsApiMock->method('get')->willReturn(new MoneiPayment(['amount' => $amount * 100]));
         $this
             ->_paymentsApiMock
             ->expects($this->once())

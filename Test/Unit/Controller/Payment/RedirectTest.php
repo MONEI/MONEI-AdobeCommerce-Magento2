@@ -176,7 +176,8 @@ class RedirectTest extends TestCase
         $this->_orderMock->method('getId')->willReturn(123);
         $this->_orderMock->method('getEntityId')->willReturn(123);
         $this->_orderMock->method('getIncrementId')->willReturn('100000123');
-        $this->_orderMock->method('getBaseGrandTotal')->willReturn(100.0);
+        // A string, as Magento returns it, at a total that a truncating cast sends one cent short.
+        $this->_orderMock->method('getBaseGrandTotal')->willReturn('19.99');
         $this->_orderMock->method('getBaseCurrencyCode')->willReturn('EUR');
         $this->_orderMock->method('getBillingAddress')->willReturn($this->_addressMock);
 
@@ -221,6 +222,25 @@ class RedirectTest extends TestCase
             ->expects($this->once())
             ->method('execute')
             ->with($this->callback(fn (array $data) => !array_key_exists('customerId', $data)))
+            ->willReturn($this->_moneiPaymentMock);
+
+        $this->_controller->execute();
+    }
+
+    /**
+     * Bug: the redirect payment of a 19.99 order was created for 1998, one cent short.
+     *
+     * @return void
+     */
+    public function testRedirectPaymentOf1999SendsTheRoundedAmount(): void
+    {
+        $this->_moneiPaymentMock->method('getNextAction')->willReturn(null);
+        $this->_resultRedirectMock->method('setPath')->willReturnSelf();
+
+        $this->_createPaymentMock
+            ->expects($this->once())
+            ->method('execute')
+            ->with($this->callback(fn (array $data) => $data['amount'] === 1999))
             ->willReturn($this->_moneiPaymentMock);
 
         $this->_controller->execute();

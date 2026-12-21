@@ -3,6 +3,10 @@
 namespace Monei\MoneiPayment\Test\Unit\Service\Api;
 
 use Magento\Framework\Exception\LocalizedException;
+use Monei\Api\PaymentsApi;
+use Monei\Model\Payment as MoneiPayment;
+use Monei\Model\RefundPaymentRequest;
+use Monei\MoneiClient;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Api\RefundPayment;
@@ -55,78 +59,49 @@ class RefundPaymentTest extends TestCase
     }
 
     /**
-     * Test with valid parameters
+     * Bug: 19.99 was refunded as 1998, one cent less than the payment took. And a payment created at the
+     * truncated 1998 before the fix must still refund in full after the upgrade, also after a partial refund,
+     * not fail on a request one cent above what it can refund.
+     *
+     * @dataProvider refundableAmountProvider
      */
-    public function testExecuteWithValidParams(): void
+    public function testRefundSendsWhatThePaymentCanRefund(
+        int $paymentAmount,
+        int $refundedAmount,
+        float $refund,
+        int $expected
+    ): void {
+        $paymentsApi = $this->createMock(PaymentsApi::class);
+        $paymentsApi
+            ->method('get')
+            ->with('pay_1')
+            ->willReturn(new MoneiPayment(['amount' => $paymentAmount, 'refunded_amount' => $refundedAmount]));
+        $paymentsApi
+            ->expects($this->once())
+            ->method('refund')
+            ->with('pay_1', $this->callback(fn (RefundPaymentRequest $request) => $request->getAmount() === $expected))
+            ->willReturn(new MoneiPayment(['id' => 'pay_1']));
+        $moneiSdk = $this->createMock(MoneiClient::class);
+        $moneiSdk->payments = $paymentsApi;
+        $apiClient = $this->createMock(MoneiApiClient::class);
+        $apiClient->method('getMoneiSdk')->willReturn($moneiSdk);
+        $service = new RefundPayment($this->_loggerMock, $this->_exceptionHandlerMock, $apiClient);
+
+        $service->execute(['paymentId' => 'pay_1', 'refundReason' => 'requested_by_customer', 'amount' => $refund]);
+    }
+
+    /**
+     * @return array<string, array{int, int, float, int}>
+     */
+    public function refundableAmountProvider(): array
     {
-        // Define valid test data
-        $paymentId = 'pay_123456';
-        $refundReason = 'REQUESTED_BY_CUSTOMER';
-        $amount = 99.99;
-        $amountInCents = (int) ($amount * 100);
-
-        $validData = [
-            'payment_id' => $paymentId,
-            'refund_reason' => $refundReason,
-            'amount' => $amount
+        return [
+            'payment created with the rounded amount' => [1999, 0, 19.99, 1999],
+            'payment created truncated, before the fix' => [1998, 0, 19.99, 1998],
+            'rest of a truncated payment after a partial refund' => [1998, 1000, 9.99, 998],
+            // Only the one truncated unit is dropped. A larger request goes out as asked, and MONEI refuses it.
+            'request above what the payment holds' => [1998, 0, 25.00, 2500],
         ];
-
-        // Create a mock Payment object that will be returned by the API
-        $paymentMock = $this
-            ->getMockBuilder(\Monei\Model\Payment::class)
-            ->disableOriginalConstructor()
-            ->getMock();
-
-        // Using a simple test subclass to verify the flow
-        $testService = new class(
-            $this->_loggerMock,
-            $this->_exceptionHandlerMock,
-            $this->_apiClientMock,
-            $paymentMock
-        ) extends RefundPayment {
-            private $mockPayment;
-            private $dataValidated = false;
-
-            public function __construct(
-                Logger $logger,
-                ApiExceptionHandler $exceptionHandler,
-                MoneiApiClient $apiClient,
-                $mockPayment
-            ) {
-                parent::__construct($logger, $exceptionHandler, $apiClient);
-                $this->mockPayment = $mockPayment;
-            }
-
-            // Override the execute method to avoid actual SDK calls
-            public function execute(array $data): \Monei\Model\Payment
-            {
-                // Make sure we're converting camelCase to snake_case
-                $data = $this->convertKeysToSnakeCase($data);
-
-                // Validate basic parameter presence (but don't validate values)
-                if (!isset($data['payment_id']) || !isset($data['refund_reason']) || !isset($data['amount'])) {
-                    throw new LocalizedException(__('Required parameters missing'));
-                }
-
-                $this->dataValidated = true;
-
-                // Return the mock payment
-                return $this->mockPayment;
-            }
-
-            // Getter to verify validation was performed
-            public function wasDataValidated(): bool
-            {
-                return $this->dataValidated;
-            }
-        };
-
-        // Execute the service
-        $result = $testService->execute($validData);
-
-        // Verify the result
-        $this->assertSame($paymentMock, $result);
-        $this->assertTrue($testService->wasDataValidated(), 'Data validation was performed');
     }
 
     /**
@@ -295,189 +270,4 @@ class RefundPaymentTest extends TestCase
         $service->execute($camelCaseData);
     }
 
-    /**
-     * Test with decimal amount
-     */
-    public function testExecuteWithDecimalAmount(): void
-    {
-        // Define test data with a decimal amount
-        $paymentId = 'pay_123456';
-        $refundReason = 'REQUESTED_BY_CUSTOMER';
-        $amount = 99.57;  // Specific decimal amount
-        $amountInCents = 9957;  // Expected conversion to cents
-
-        $data = [
-            'payment_id' => $paymentId,
-            'refund_reason' => $refundReason,
-            'amount' => $amount
-        ];
-
-        // Create a mock Payment object that will be returned by the API
-        $paymentMock = $this
-            ->getMockBuilder(\Monei\Model\Payment::class)
-            ->disableOriginalConstructor()
-            ->getMock();
-
-        // Create a test subclass that can capture and verify the amount conversion
-        $testService = new class(
-            $this->_loggerMock,
-            $this->_exceptionHandlerMock,
-            $this->_apiClientMock,
-            $paymentMock,
-            $amountInCents
-        ) extends RefundPayment {
-            private $mockPayment;
-            private $expectedAmountInCents;
-            private $capturedAmountInCents = null;
-
-            public function __construct(
-                Logger $logger,
-                ApiExceptionHandler $exceptionHandler,
-                MoneiApiClient $apiClient,
-                $mockPayment,
-                $expectedAmountInCents
-            ) {
-                parent::__construct($logger, $exceptionHandler, $apiClient);
-                $this->mockPayment = $mockPayment;
-                $this->expectedAmountInCents = $expectedAmountInCents;
-            }
-
-            // Overridden execute to capture and verify amount conversion
-            public function execute(array $data): \Monei\Model\Payment
-            {
-                // Convert any camelCase keys to snake_case to ensure consistency
-                $data = $this->convertKeysToSnakeCase($data);
-
-                // Skip validation for this test
-
-                // Create refund request with SDK model - this is what we want to test
-                $refundRequest = new \Monei\Model\RefundPaymentRequest();
-
-                // Set amount in cents - this is the key operation we're testing
-                if (isset($data['amount'])) {
-                    $amountInCents = (int) ($data['amount'] * 100);
-                    $refundRequest->setAmount($amountInCents);
-                    $this->capturedAmountInCents = $amountInCents;
-                }
-
-                // Set refund reason
-                $refundRequest->setRefundReason($data['refund_reason']);
-
-                // Return the mock payment
-                return $this->mockPayment;
-            }
-
-            // Getter to verify amount conversion
-            public function getCapturedAmountInCents(): ?int
-            {
-                return $this->capturedAmountInCents;
-            }
-
-            // Check if conversion was correct
-            public function isAmountConversionCorrect(): bool
-            {
-                return $this->capturedAmountInCents === $this->expectedAmountInCents;
-            }
-        };
-
-        // Execute the service
-        $result = $testService->execute($data);
-
-        // Verify the result
-        $this->assertSame($paymentMock, $result);
-
-        // Verify the amount was correctly converted to cents
-        $this->assertEquals($amountInCents, $testService->getCapturedAmountInCents());
-        $this->assertTrue($testService->isAmountConversionCorrect());
-    }
-
-    /**
-     * Test with zero amount
-     */
-    public function testExecuteWithZeroAmount(): void
-    {
-        // Define test data with a zero amount
-        $paymentId = 'pay_123456';
-        $refundReason = 'REQUESTED_BY_CUSTOMER';
-        $amount = 0.0;  // Zero amount
-        $amountInCents = 0;  // Expected conversion to cents
-
-        $data = [
-            'payment_id' => $paymentId,
-            'refund_reason' => $refundReason,
-            'amount' => $amount
-        ];
-
-        // Create a mock Payment object that will be returned by the API
-        $paymentMock = $this
-            ->getMockBuilder(\Monei\Model\Payment::class)
-            ->disableOriginalConstructor()
-            ->getMock();
-
-        // Create a test subclass that can capture the zero amount handling
-        $testService = new class(
-            $this->_loggerMock,
-            $this->_exceptionHandlerMock,
-            $this->_apiClientMock,
-            $paymentMock
-        ) extends RefundPayment {
-            private $mockPayment;
-            private $amountInCents = null;
-
-            public function __construct(
-                Logger $logger,
-                ApiExceptionHandler $exceptionHandler,
-                MoneiApiClient $apiClient,
-                $mockPayment
-            ) {
-                parent::__construct($logger, $exceptionHandler, $apiClient);
-                $this->mockPayment = $mockPayment;
-            }
-
-            // Override execute to capture the zero amount handling
-            public function execute(array $data): \Monei\Model\Payment
-            {
-                // Convert any camelCase keys to snake_case
-                $data = $this->convertKeysToSnakeCase($data);
-
-                // Skip extensive validation for this test
-                if (!isset($data['payment_id']) || !isset($data['refund_reason']) || !isset($data['amount'])) {
-                    throw new LocalizedException(__('Required parameters missing'));
-                }
-
-                // Verify amount is numeric
-                if (!is_numeric($data['amount'])) {
-                    throw new LocalizedException(__('Amount must be numeric'));
-                }
-
-                // Create refund request
-                $refundRequest = new \Monei\Model\RefundPaymentRequest();
-
-                // Set amount in cents - this is what we're testing
-                $this->amountInCents = (int) ($data['amount'] * 100);
-                $refundRequest->setAmount($this->amountInCents);
-
-                // Set refund reason
-                $refundRequest->setRefundReason($data['refund_reason']);
-
-                // Return the mock payment
-                return $this->mockPayment;
-            }
-
-            // Getter to verify amount conversion
-            public function getAmountInCents(): ?int
-            {
-                return $this->amountInCents;
-            }
-        };
-
-        // Execute the service
-        $result = $testService->execute($data);
-
-        // Verify the result
-        $this->assertSame($paymentMock, $result);
-
-        // Verify the amount was correctly set to zero cents
-        $this->assertEquals(0, $testService->getAmountInCents());
-    }
 }

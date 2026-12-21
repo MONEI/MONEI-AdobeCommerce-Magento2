@@ -14,4 +14,18 @@
     -->
     <css src="Monei_MoneiPayment::css/express.css" />
   </head>
+  <body>
+    <!-- Every page that can load monei.js: checkout, the express product and cart pages, the mini cart. -->
+    <referenceContainer name="head.additional">
+      <block
+        class="Magento\Framework\View\Element\Template"
+        name="monei.webmcp.off.flag"
+        template="Monei_MoneiPayment::webmcp/off-flag.phtml"
+      >
+        <arguments>
+          <argument name="view_model" xsi:type="object">Monei\MoneiPayment\ViewModel\WebMcp</argument>
+        </arguments>
+      </block>
+    </referenceContainer>
+  </body>
 </page>

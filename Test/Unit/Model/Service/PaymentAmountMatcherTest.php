@@ -33,7 +33,7 @@ class PaymentAmountMatcherTest extends TestCase
     {
         return [
             'exact amount' => [1999, 'EUR', true],
-            // In-site and redirect payments cast 19.99 * 100 to int, which gives 1998
+            // In-site and redirect payments created before the rounding fix hold 1998 for 19.99
             'truncated amount' => [1998, 'EUR', true],
             'smaller amount' => [1000, 'EUR', false],
             'other currency' => [1999, 'USD', false],

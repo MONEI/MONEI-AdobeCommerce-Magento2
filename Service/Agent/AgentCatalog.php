@@ -27,6 +27,7 @@ use Magento\Quote\Model\QuoteFactory;
 use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\MoneiPayment\Service\Quote\SetExpressAddressesOnQuote;
+use Monei\MoneiPayment\Service\Shared\MoneiAmount;
 
 /**
  * Prices an agent cart on a guest quote that is never saved, with Magento's own catalog, stock, tax, cart rule and
@@ -423,7 +424,7 @@ class AgentCatalog
      */
     public static function cents(float $amount): int
     {
-        return (int) round($amount * 100);
+        return MoneiAmount::toMinorUnits($amount);
     }
 
     /**

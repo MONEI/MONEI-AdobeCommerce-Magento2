@@ -123,6 +123,14 @@
         </argument>
       </arguments>
     </referenceBlock>
+    <referenceContainer name="before.body.end">
+      <block
+        class="Magento\Framework\View\Element\Template"
+        name="monei.webmcp.checkout.tools"
+        template="Monei_MoneiPayment::webmcp/checkout-tools.phtml"
+        ifconfig="payment/monei/webmcp_enabled"
+      />
+    </referenceContainer>
     <referenceContainer name="content">
       <block
         class="Monei\MoneiPayment\Block\Payment\VaultRedirectForm"

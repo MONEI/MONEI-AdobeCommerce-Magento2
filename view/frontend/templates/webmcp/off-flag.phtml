@@ -1,0 +1,22 @@
+<?php
+
+/**
+ * php version 8.1
+ * @author    Monei <support@monei.com>
+ * @copyright 2023 Monei
+ * @link      https://monei.com/
+ */
+
+/**
+ * With "WebMCP for browser agents" off, Monei_MoneiPayment/js/monei-sdk reads this flag and calls
+ * disableWebMCP() before any MONEI component renders. renderTag() allows the script under the checkout CSP.
+ *
+ * @var \Magento\Framework\View\Element\Template $block
+ * @var \Magento\Framework\View\Helper\SecureHtmlRenderer $secureRenderer
+ * @var \Monei\MoneiPayment\ViewModel\WebMcp $viewModel
+ */
+$viewModel = $block->getData('view_model');
+?>
+<?php if (!$viewModel->isWebMcpEnabled()): ?>
+    <?= /* @noEscape */ $secureRenderer->renderTag('script', [], 'window.moneiWebMcpOff = true;', false) ?>
+<?php endif; ?>

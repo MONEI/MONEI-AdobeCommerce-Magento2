@@ -24,6 +24,7 @@ use Monei\MoneiPayment\Service\Api\AbstractApiService;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Service\Shared\MoneiAmount;
 
 /**
  * Abstract base class for checkout payment services
@@ -133,8 +134,7 @@ abstract class AbstractCheckoutService extends AbstractApiService
         }
 
         try {
-            // Get current quote amount in cents
-            $currentAmount = (int) ($quote->getBaseGrandTotal() * 100);
+            $currentAmount = MoneiAmount::toMinorUnits((float) $quote->getBaseGrandTotal());
 
             // Retrieve payment details from API
             $payment = $this->getPaymentService->execute($existingPaymentId);
@@ -186,7 +186,7 @@ abstract class AbstractCheckoutService extends AbstractApiService
     protected function prepareBasePaymentData(Quote $quote): array
     {
         return [
-            'amount' => (int) ($quote->getBaseGrandTotal() * 100),  // Convert to cents
+            'amount' => MoneiAmount::toMinorUnits((float) $quote->getBaseGrandTotal()),
             'currency' => $quote->getBaseCurrencyCode(),
             'order_id' => $quote->getReservedOrderId()
         ];

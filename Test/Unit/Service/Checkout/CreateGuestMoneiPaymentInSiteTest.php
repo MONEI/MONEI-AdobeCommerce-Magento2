@@ -9,6 +9,7 @@ use Magento\Quote\Api\CartRepositoryInterface;
 use Magento\Quote\Model\MaskedQuoteIdToQuoteIdInterface;
 use Magento\Quote\Model\Quote;
 use Monei\Model\Payment;
+use Monei\Model\PaymentNextAction;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Data\QuoteInterface;
 use Monei\MoneiPayment\Api\Service\Quote\GetAddressDetailsByQuoteAddressInterface;
@@ -18,6 +19,7 @@ use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Checkout\CreateGuestMoneiPaymentInSite;
+use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Test\Unit\Stubs\Quote as QuoteStub;
 use PHPUnit\Framework\TestCase;
@@ -151,7 +153,7 @@ class CreateGuestMoneiPaymentInSiteTest extends TestCase
         $paymentId = 'pay_123456';
         $orderIncrementId = '000000123';
         $currency = 'EUR';
-        $amount = 100.0;
+        $amount = 19.99;
 
         // Mock masked quote ID conversion
         $this
@@ -281,8 +283,9 @@ class CreateGuestMoneiPaymentInSiteTest extends TestCase
             ->createPaymentMock
             ->expects($this->once())
             ->method('execute')
-            ->with($this->callback(function ($paymentData) use ($amount, $currency, $orderIncrementId, $customerDetails, $billingDetails, $shippingDetails) {
-                return $paymentData['amount'] === (int) ($amount * 100) &&
+            ->with($this->callback(function ($paymentData) use ($currency, $orderIncrementId, $customerDetails, $billingDetails, $shippingDetails) {
+                // 19.99 * 100 is 1998.9999...: a truncating cast sends 1998, one cent short.
+                return $paymentData['amount'] === 1999 &&
                     $paymentData['currency'] === $currency &&
                     $paymentData['order_id'] === $orderIncrementId &&
                     $paymentData['customer'] === $customerDetails &&
@@ -323,63 +326,34 @@ class CreateGuestMoneiPaymentInSiteTest extends TestCase
     }
 
     /**
-     * Test with existing payment ID already in quote
+     * Bug: the pending payment of the quote is never reused. Its amount is compared with the quote total, so both
+     * must be converted the same way: 19.99 gives 1999 on both sides.
      */
-    public function testExecuteWithExistingPayment(): void
+    public function testAPendingPaymentOfTheSameAmountIsReused(): void
     {
-        $maskedCartId = 'masked_123456';
-        $quoteId = 123456;
-        $email = 'customer@example.com';
-        $existingPaymentId = 'pay_existing123';
-        $orderIncrementId = '000000123';
-        $amount = 100.0;
-        $currency = 'EUR';
-
-        // Create a service mock that will bypass the actual API call
-        $servicePartialMock = $this
-            ->getMockBuilder(CreateGuestMoneiPaymentInSite::class)
-            ->setConstructorArgs([
-                $this->loggerMock,
-                $this->exceptionHandlerMock,
-                $this->apiClientMock,
-                $this->quoteRepositoryMock,
-                $this->checkoutSessionMock,
-                $this->maskedQuoteIdToQuoteIdMock,
-                $this->getCustomerDetailsByQuoteMock,
-                $this->getAddressDetailsByQuoteAddressMock,
-                $this->moduleConfigMock,
-                $this->createPaymentMock,
-                $this->getPaymentServiceMock
-            ])
-            ->onlyMethods(['checkExistingPayment'])
-            ->getMock();
-
-        // Make the mock return our expected response directly
-        $servicePartialMock
-            ->method('checkExistingPayment')
-            ->willReturn([['id' => $existingPaymentId]]);
-
-        // Mock required methods to reach checkExistingPayment
+        $this->maskedQuoteIdToQuoteIdMock->method('execute')->willReturn(1);
+        $this->checkoutSessionMock->method('getQuote')->willReturn($this->quoteMock);
+        $this->quoteMock->method('getId')->willReturn(1);
+        $this->quoteMock->method('getReservedOrderId')->willReturn('000000123');
+        $this->quoteMock->method('getData')->with(QuoteInterface::ATTR_FIELD_MONEI_PAYMENT_ID)->willReturn('pay_1');
+        $this->quoteMock->method('getBaseGrandTotal')->willReturn(19.99);
+        $this->quoteMock->method('getBillingAddress')->willReturn($this->quoteAddressMock);
+        $this->quoteMock->method('getShippingAddress')->willReturn($this->quoteAddressMock);
         $this
-            ->maskedQuoteIdToQuoteIdMock
+            ->getPaymentServiceMock
             ->method('execute')
-            ->with($maskedCartId)
-            ->willReturn($quoteId);
+            ->with('pay_1')
+            ->willReturn(new Payment([
+                'id' => 'pay_1',
+                'amount' => 1999,
+                'status' => Status::PENDING,
+                'next_action' => new PaymentNextAction(['type' => 'CONFIRM']),
+            ]));
+        $this->createPaymentMock->expects($this->never())->method('execute');
 
-        $this->quoteMock = $this->createMock(QuoteStub::class);
-        $this->quoteMock->method('getId')->willReturn($quoteId);
-        $this->quoteMock->method('reserveOrderId')->willReturnSelf();
+        $result = $this->createGuestPaymentService->execute('masked_1', 'customer@example.com');
 
-        $this
-            ->checkoutSessionMock
-            ->method('getQuote')
-            ->willReturn($this->quoteMock);
-
-        // Execute the service
-        $result = $servicePartialMock->execute($maskedCartId, $email);
-
-        // Verify result contains existing payment ID
-        $this->assertEquals([['id' => $existingPaymentId]], $result);
+        $this->assertSame([['id' => 'pay_1']], $result);
     }
 
     /**

@@ -1,0 +1,17 @@
+<?php
+
+/**
+ * php version 8.1
+ * @author    Monei <support@monei.com>
+ * @copyright 2023 Monei
+ * @link      https://monei.com/
+ */
+
+/**
+ * Loads the MONEI checkout tools adapter. The layout adds this block only while
+ * "WebMCP for browser agents" is on. A JSON init script, not inline JavaScript, so the checkout CSP allows it.
+ */
+?>
+<script type="text/x-magento-init">
+    {"*": {"Monei_MoneiPayment/js/webmcp/checkout-tools": {}}}
+</script>
