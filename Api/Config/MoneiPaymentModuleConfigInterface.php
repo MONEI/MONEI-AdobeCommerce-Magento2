@@ -20,6 +20,8 @@ interface MoneiPaymentModuleConfigInterface
 
     public const MODE = 'payment/monei/mode';
 
+    public const WEBMCP_ENABLED = 'payment/monei/webmcp_enabled';
+
     public const TEST_URL = 'payment/monei/test_url';
 
     public const PRODUCTION_URL = 'payment/monei/production_url';
@@ -135,6 +137,13 @@ interface MoneiPaymentModuleConfigInterface
      * @param ?int $storeId
      */
     public function getLanguage(?int $storeId = null): string;
+
+    /**
+     * Check if browser agents get the MONEI checkout tools (WebMCP).
+     *
+     * @param int|null $storeId
+     */
+    public function isWebMcpEnabled(?int $storeId = null): bool;
 
     /**
      * Get payment method title.

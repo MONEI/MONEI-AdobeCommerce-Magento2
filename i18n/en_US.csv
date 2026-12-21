@@ -314,6 +314,8 @@ Description,Description
 "The MONEI keys of this scope are set in env.php, config.php or an environment variable, so Connect with MONEI cannot change them.","The MONEI keys of this scope are set in env.php, config.php or an environment variable, so Connect with MONEI cannot change them."
 "Sell through AI agents","Sell through AI agents"
 "AI shopping agents can buy from this shop through MONEI.","AI shopping agents can buy from this shop through MONEI."
+"WebMCP for browser agents","WebMCP for browser agents"
+"Browser agents can read the checkout and place the order. The buyer confirms the payment.","Browser agents can read the checkout and place the order. The buyer confirms the payment."
 "Agent sales could not be turned on: MONEI has AI agent checkout off. Try again later.","Agent sales could not be turned on: MONEI has AI agent checkout off. Try again later."
 "MONEI may still advertise the agent shop %1. Revoke the old key in the MONEI Dashboard.","MONEI may still advertise the agent shop %1. Revoke the old key in the MONEI Dashboard."
 "Reconnect with MONEI","Reconnect with MONEI"

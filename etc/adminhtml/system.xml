@@ -147,6 +147,19 @@
           <frontend_model>Monei\MoneiPayment\Block\System\Config\Form\Field\AgentToggle</frontend_model>
           <backend_model>Monei\MoneiPayment\Model\Config\Backend\AgentToggle</backend_model>
         </field>
+        <field
+          id="webmcp_enabled"
+          translate="label comment"
+          type="select"
+          sortOrder="46"
+          showInDefault="1"
+          showInWebsite="1"
+          showInStore="1"
+        >
+          <label>WebMCP for browser agents</label>
+          <comment>Browser agents can read the checkout and place the order. The buyer confirms the payment.</comment>
+          <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
+        </field>
         <field id="heading2" translate="label" sortOrder="60" showInDefault="1" showInWebsite="1" showInStore="1">
           <label>Basic settings:</label>
           <frontend_model>Magento\Config\Block\System\Config\Form\Field\Heading</frontend_model>

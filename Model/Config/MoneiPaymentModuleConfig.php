@@ -61,6 +61,18 @@ class MoneiPaymentModuleConfig implements MoneiPaymentModuleConfigInterface
     }
 
     /**
+     * @inheritDoc
+     */
+    public function isWebMcpEnabled(?int $storeId = null): bool
+    {
+        return $this->scopeConfig->isSetFlag(
+            self::WEBMCP_ENABLED,
+            ScopeInterface::SCOPE_STORE,
+            $storeId
+        );
+    }
+
+    /**
      * Get the mode (test or production) for the Monei payment method.
      *
      * @param int|null $storeId The store ID to check the configuration for
