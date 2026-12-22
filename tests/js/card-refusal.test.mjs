@@ -56,15 +56,19 @@ const openCardCheckout = (layout) => {
 
   const $ = require('jquery')(window);
   $.mage = {__: (text) => text};
-  $.ajaxTransport('+*', () => ({send() {}, abort() {}}));
+  // A store request gets no answer until the test gives one.
+  let answerRequest;
+  const storeErrors = [];
+  $.ajaxTransport('+*', () => ({send: (headers, complete) => (answerRequest = complete), abort() {}}));
 
+  const renderFrame = (container) => (container.innerHTML = '<iframe></iframe>');
   const cardFrame = {
     submit: () => new Promise(() => {}),
-    render() {},
+    render: renderFrame,
     destroy() {},
     updateProps() {}
   };
-  const createPart = () => ({render() {}, destroy() {}});
+  const createPart = () => ({render: renderFrame, destroy() {}});
   const createCard = (props) => Object.assign(cardFrame, {onChange: props.onChange});
   let adapter;
   let renderer;
@@ -115,10 +119,14 @@ const openCardCheckout = (layout) => {
     },
     'Magento_Checkout/js/view/payment/default': createClass({
       initialize() {},
+      selectPaymentMethod: () => true,
       getCode: () => CARD,
-      getTitle: () => 'Card'
+      getTitle: () => 'Card',
+      getPlaceOrderDeferredObject: () => $.Deferred().reject()
     }),
     'Magento_Customer/js/model/customer': {isLoggedIn: () => false},
+    'Magento_Ui/js/model/messageList': {addErrorMessage: ({message}) => storeErrors.push(message)},
+    'mage/translate': (text) => text,
     'Magento_Vault/js/view/payment/vault-enabler': class {
       setPaymentCode() {}
     }
@@ -150,7 +158,14 @@ const openCardCheckout = (layout) => {
     // Copied out of the jsdom realm, or deepEqual refuses the prototype.
     placeOrder: async () => ({...(await adapter.placeOrder({method: 'card'}))}),
     cardFrame,
+    isPlaceOrderLocked: () => !renderer.isPlaceOrderActionAllowed(),
+    clickPlaceOrder: () => window.document.querySelector('button').click(),
+    selectCardAgain: () => renderer.selectPaymentMethod(),
     requests,
+    answerRequest: (status, text) => answerRequest(status, '', {text}, 'Content-Type: application/json'),
+    storeErrors,
+    // As Magento core does when the buyer changes the billing address.
+    changeBillingAddress: () => renderer.isPlaceOrderActionAllowed(true),
     showBillingError: () =>
       window.document
         .getElementById(`method_${CARD}`)
@@ -214,3 +229,62 @@ test('a failed token request is an error the buyer sees, and the next attempt st
   assert.equal(readCardError(), '');
   assert.deepEqual(requests, [CREATE_PAYMENT_URL]);
 });
+
+test('a second place order while an attempt is running does not send a second payment', async () => {
+  const {placeOrder, cardFrame, clickPlaceOrder, selectCardAgain, changeBillingAddress, requests} =
+    openCardCheckout('split');
+  cardFrame.submit = async () => {
+    await wait(300);
+    return {token: 'token'};
+  };
+
+  const attempt = placeOrder();
+  clickPlaceOrder();
+  selectCardAgain();
+  clickPlaceOrder();
+
+  assert.deepEqual(await attempt, {status: 'submitted'});
+  // The store has not answered yet, and the card has its token.
+  selectCardAgain();
+  changeBillingAddress();
+  clickPlaceOrder();
+  // Longer than a token request: a second one would have reached the store.
+  await wait(400);
+  assert.deepEqual(requests, [CREATE_PAYMENT_URL]);
+});
+
+test('selecting the card again keeps the button locked while an attempt is running', async () => {
+  const {placeOrder, cardFrame, selectCardAgain, isPlaceOrderLocked} = openCardCheckout('split');
+  cardFrame.submit = async () => {
+    await wait(300);
+    return {token: 'token'};
+  };
+
+  const attempt = placeOrder();
+  selectCardAgain();
+
+  assert.equal(isPlaceOrderLocked(), true);
+  await attempt;
+});
+
+const GENERIC_ERROR = 'An error occurred during the payment process';
+const STORE_FAILURES = [
+  {name: 'refused the payment', answer: [400, '{"message": "Refused"}'], errors: ['Refused']},
+  {name: 'answered with an HTML error page', answer: [500, '<html></html>'], errors: [GENERIC_ERROR]},
+  {name: 'answered without a payment id', answer: [200, '[]'], errors: [GENERIC_ERROR]},
+  // getPlaceOrderDeferredObject rejects, and Magento core shows its error.
+  {name: 'refused the order', answer: [200, '[{"id": "pay_1"}]'], errors: []}
+];
+for (const {name, answer, errors} of STORE_FAILURES) {
+  test(`the buyer can place the order again after the store ${name}`, async () => {
+    const {placeOrder, cardFrame, answerRequest, requests, storeErrors} = openCardCheckout('split');
+    cardFrame.submit = async () => ({token: 'token'});
+    await placeOrder();
+
+    answerRequest(...answer);
+
+    assert.deepEqual(storeErrors, errors);
+    assert.deepEqual(await placeOrder(), {status: 'submitted'});
+    assert.deepEqual(requests, [CREATE_PAYMENT_URL, CREATE_PAYMENT_URL]);
+  });
+}

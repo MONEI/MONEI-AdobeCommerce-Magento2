@@ -72,19 +72,42 @@ define([
       storage
         .post(serviceUrl, JSON.stringify(payload))
         .done(function (response) {
-          response = response.shift();
-          self.getPlaceOrderDeferredObject().done(function () {
-            self.afterPlaceOrder(response.id, token);
-          });
+          var paymentId = response && response[0] && response[0].id;
+
+          // Without a payment the order could never be paid.
+          if (!paymentId) {
+            self.releasePlaceOrder();
+            self.handleApiError({});
+            return;
+          }
+          self
+            .getPlaceOrderDeferredObject()
+            .done(function () {
+              self.afterPlaceOrder(paymentId, token);
+            })
+            .fail(function () {
+              self.releasePlaceOrder();
+            });
         })
         .fail(function (response) {
-          var error = JSON.parse(response.responseText);
+          var error = {};
+
+          self.releasePlaceOrder();
+          try {
+            error = JSON.parse(response.responseText);
+          } catch (e) {
+            // An HTML error page or a lost connection: the generic message.
+          }
           self.handleApiError(error);
-          fullScreenLoader.stopLoader();
-          self.isPlaceOrderActionAllowed(true);
         });
 
       return true;
+    },
+
+    /** Let the buyer try again after the store refused the order. */
+    releasePlaceOrder: function () {
+      fullScreenLoader.stopLoader();
+      this.isPlaceOrderActionAllowed(true);
     },
 
     afterPlaceOrder: function (paymentId, token) {
