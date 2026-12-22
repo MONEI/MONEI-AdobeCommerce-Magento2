@@ -497,12 +497,12 @@ define([
 
       //Disable the button of place order
       this.isPlaceOrderActionAllowed(false);
+      this.cardRefusal = null;
+      this.container.classList.remove('is-invalid');
+      this.errorText.innerText = '';
 
       if (this.validate() && additionalValidators.validate()) {
         fullScreenLoader.startLoader();
-        this.cardRefusal = null;
-        this.container.classList.remove('is-invalid');
-        this.errorText.innerText = '';
         // submit() rather than monei.createToken(component): a CardGroup rejects
         // createToken with "Index is not registered", and submit() works for both
         // layouts.

@@ -381,12 +381,6 @@ define([
 
         return errors[0] || null;
       };
-      // Only the card renderer knows that its attempt ended with no token. The page cannot tell: the card error
-      // text also changes while the buyer edits the card, and selecting the method again unlocks the button while
-      // the card frame still makes the token.
-      var readCardRefusal = function () {
-        return gateway === CARD_GATEWAY && renderer ? renderer.cardRefusal : null;
-      };
       var checkReaction = function () {
         var error;
 
@@ -394,7 +388,10 @@ define([
           settle({status: 'submitted'});
           return;
         }
-        error = readNewError() || readCardRefusal();
+        // Only the card renderer knows that its attempt ended with no token. The page cannot tell: its errors also
+        // change while the buyer edits a field, and selecting the method again unlocks the button while the card
+        // frame still makes the token.
+        error = gateway === CARD_GATEWAY ? renderer.cardRefusal : readNewError();
         if (error) {
           settle({status: 'error', message: error});
         } else if (Date.now() - startedAt >= REACTION_TIMEOUT_MS) {

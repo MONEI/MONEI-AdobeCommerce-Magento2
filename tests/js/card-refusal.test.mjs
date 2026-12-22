@@ -139,7 +139,6 @@ const openCardCheckout = (layout) => {
   const CardRenderer = load('Monei_MoneiPayment/js/view/payment/method-renderer/monei-card-method');
   renderer = Object.assign(Object.create(CardRenderer.members), {item: {method: CARD}});
   renderer.initialize();
-  renderer.inlineFonts = () => Promise.resolve([]);
   renderer.createMoneiPayment();
   renderer.isPlaceOrderActionAllowed(true);
   window.document.querySelector('button').addEventListener('click', (event) => renderer.confirmCardMonei({}, event));
@@ -152,6 +151,10 @@ const openCardCheckout = (layout) => {
     placeOrder: async () => ({...(await adapter.placeOrder({method: 'card'}))}),
     cardFrame,
     requests,
+    showBillingError: () =>
+      window.document
+        .getElementById(`method_${CARD}`)
+        .insertAdjacentHTML('beforeend', '<div class="mage-error">This is a required field.</div>'),
     readCardError: () => window.document.getElementById('monei-insite-card-error').textContent
   };
 };
@@ -174,9 +177,10 @@ test('split layout: the buyer sees the error of a refused card', async () => {
 });
 
 for (const layout of ['split', 'single']) {
-  test(`${layout} layout: a card edit while the token is pending is not a refusal`, async () => {
-    const {placeOrder, cardFrame, requests} = openCardCheckout(layout);
+  test(`${layout} layout: a field error while the token is pending is not a refusal`, async () => {
+    const {placeOrder, cardFrame, showBillingError, requests} = openCardCheckout(layout);
     cardFrame.submit = async () => {
+      showBillingError();
       cardFrame.onChange({isTouched: true, complete: false, error: CARD_NUMBER_ERROR});
       await wait(300);
       return {token: 'token'};
