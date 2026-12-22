@@ -13,6 +13,7 @@
     "format:check": "prettier --check .",
     "prepare": "husky install",
     "commitlint": "commitlint --edit",
+    "test:js": "node --test 'tests/js/*.test.mjs'",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "test:e2e:update": "playwright test --update-snapshots"
@@ -26,6 +27,8 @@
     "@release-it/conventional-changelog": "^10.0.0",
     "dotenv": "^17.4.2",
     "husky": "^9.1.7",
+    "jquery": "3.7.1",
+    "jsdom": "26.1.0",
     "lint-staged": "^15.5.0",
     "prettier": "^3.5.3",
     "prettier-plugin-organize-imports": "^4.1.0",

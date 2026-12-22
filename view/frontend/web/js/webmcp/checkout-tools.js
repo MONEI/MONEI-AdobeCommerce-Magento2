@@ -48,8 +48,6 @@ define([
   var VAULT_PREFIX = 'monei_cc_vault_';
   var REDIRECT_GATEWAY = 'monei';
   var CARD_GATEWAY = 'monei_card';
-  // Split layout, then single layout: the field the card renderer marks when the card frame refuses the card.
-  var CARD_REFUSED_MARK = '#monei-insite-card-number.is-invalid, #monei-insite-card-input.is-invalid';
   var WALLET_GATEWAY = 'monei_google_apple';
   var STEPS_ROOT = '#checkoutSteps';
 
@@ -354,17 +352,9 @@ define([
    */
   var clickPlaceOrder = function (gateway, button) {
     var root = document.getElementById('method_' + gateway) || document;
-    var cardError = root.querySelector('#monei-insite-card-error');
+    var renderer = findRenderer(gateway);
     var errorsBefore = readVisibleErrors(root);
     var startedAt = Date.now();
-
-    // An error left by an earlier attempt must not read as this one's.
-    if (cardError) {
-      cardError.innerText = '';
-    }
-    root.querySelectorAll(CARD_REFUSED_MARK).forEach(function (field) {
-      field.classList.remove('is-invalid');
-    });
 
     return new Promise(function (resolve) {
       var isSubmitted = false;
@@ -388,16 +378,14 @@ define([
         var errors = readVisibleErrors(root).filter(function (text) {
           return errorsBefore.indexOf(text) === -1;
         });
-        var cardText = cardError ? cardError.innerText.trim() : '';
 
-        return errors[0] || cardText || null;
+        return errors[0] || null;
       };
-      // The error text cannot tell a refusal: it can equal the one of the attempt before, and the card frame can
-      // clear it at once. The unlocked button cannot either: selecting the method again unlocks it while the card
-      // frame still makes the token. The renderer marks the card field when the card frame refuses. The single
-      // layout also marks it on a validation error while the buyer edits the card.
-      var isCardRefused = function () {
-        return gateway === CARD_GATEWAY && root.querySelector(CARD_REFUSED_MARK) !== null;
+      // Only the card renderer knows that its attempt ended with no token. The page cannot tell: the card error
+      // text also changes while the buyer edits the card, and selecting the method again unlocks the button while
+      // the card frame still makes the token.
+      var readCardRefusal = function () {
+        return gateway === CARD_GATEWAY && renderer ? renderer.cardRefusal : null;
       };
       var checkReaction = function () {
         var error;
@@ -406,10 +394,7 @@ define([
           settle({status: 'submitted'});
           return;
         }
-        error = readNewError();
-        if (!error && isCardRefused()) {
-          error = CARD_REFUSED_MESSAGE;
-        }
+        error = readNewError() || readCardRefusal();
         if (error) {
           settle({status: 'error', message: error});
         } else if (Date.now() - startedAt >= REACTION_TIMEOUT_MS) {
@@ -422,7 +407,7 @@ define([
       window.addEventListener('pagehide', onLeave);
       button.click();
       // The renderer unlocks its button in the same click when its own checks fail, before it asks the card frame.
-      if (!isSubmitted && gateway === CARD_GATEWAY && !isRendererBusy(findRenderer(gateway))) {
+      if (!isSubmitted && gateway === CARD_GATEWAY && !isRendererBusy(renderer)) {
         settle({status: 'error', message: readVisibleErrors(root)[0] || CARD_REFUSED_MESSAGE});
         return;
       }

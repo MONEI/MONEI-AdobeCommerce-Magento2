@@ -55,6 +55,7 @@ bin/composer check:all               # Run all code quality checks (cs:lint, ana
 
 # Frontend
 yarn format                        # Format frontend code with prettier
+yarn test:js                       # Run the checkout JS tests (jsdom, no store needed)
 
 # Magento commands (using helper script)
 bin/magento setup:di:compile      # Compile dependency injection
