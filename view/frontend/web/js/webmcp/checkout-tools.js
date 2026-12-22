@@ -394,7 +394,8 @@ define([
       };
       // The error text cannot tell a refusal: it can equal the one of the attempt before, and the card frame can
       // clear it at once. The unlocked button cannot either: selecting the method again unlocks it while the card
-      // frame still makes the token. The renderer marks the card field only when the card frame refused.
+      // frame still makes the token. The renderer marks the card field when the card frame refuses. The single
+      // layout also marks it on a validation error while the buyer edits the card.
       var isCardRefused = function () {
         return gateway === CARD_GATEWAY && root.querySelector(CARD_REFUSED_MARK) !== null;
       };
