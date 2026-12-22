@@ -164,8 +164,7 @@ define([
 
         fullScreenLoader.stopLoader();
       } else {
-        // Ensure button is enabled if card input already exists. A pending token still ends in an order,
-        // so a second click would send a second payment.
+        // Ensure button is enabled if card input already exists, unless an attempt waits for its token
         this.isPlaceOrderActionAllowed(!this.isTokenPending);
       }
     },
@@ -496,6 +495,12 @@ define([
 
       if (event) {
         event.preventDefault();
+      }
+
+      // The locked button only looks disabled: Enter still clicks it. Core unlocks it on a billing address change,
+      // also while a token is pending.
+      if (this.isTokenPending || !this.isPlaceOrderActionAllowed()) {
+        return false;
       }
 
       //Disable the button of place order

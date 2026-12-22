@@ -152,6 +152,8 @@ const openCardCheckout = (layout) => {
     // Copied out of the jsdom realm, or deepEqual refuses the prototype.
     placeOrder: async () => ({...(await adapter.placeOrder({method: 'card'}))}),
     cardFrame,
+    isPlaceOrderLocked: () => !renderer.isPlaceOrderActionAllowed(),
+    clickPlaceOrder: () => window.document.querySelector('button').click(),
     selectCardAgain: () => renderer.selectPaymentMethod(),
     requests,
     showBillingError: () =>
@@ -218,18 +220,34 @@ test('a failed token request is an error the buyer sees, and the next attempt st
   assert.deepEqual(requests, [CREATE_PAYMENT_URL]);
 });
 
-test('selecting the card again while its token is pending does not allow a second payment', async () => {
-  const {placeOrder, cardFrame, selectCardAgain, requests} = openCardCheckout('split');
+test('a second place order while the card token is pending does not send a second payment', async () => {
+  const {placeOrder, cardFrame, clickPlaceOrder, selectCardAgain, requests} = openCardCheckout('split');
   cardFrame.submit = async () => {
     await wait(300);
     return {token: 'token'};
   };
 
   const firstAttempt = placeOrder();
+  clickPlaceOrder();
   selectCardAgain();
-  const secondAttempt = await placeOrder();
+  clickPlaceOrder();
 
-  assert.equal(secondAttempt.status, 'error');
   assert.deepEqual(await firstAttempt, {status: 'submitted'});
+  // Longer than a token request: a second one would have reached the store.
+  await wait(400);
   assert.deepEqual(requests, [CREATE_PAYMENT_URL]);
+});
+
+test('selecting the card again keeps the button locked while its token is pending', async () => {
+  const {placeOrder, cardFrame, selectCardAgain, isPlaceOrderLocked} = openCardCheckout('split');
+  cardFrame.submit = async () => {
+    await wait(300);
+    return {token: 'token'};
+  };
+
+  const attempt = placeOrder();
+  selectCardAgain();
+
+  assert.equal(isPlaceOrderLocked(), true);
+  await attempt;
 });
