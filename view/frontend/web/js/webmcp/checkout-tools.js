@@ -48,6 +48,8 @@ define([
   var VAULT_PREFIX = 'monei_cc_vault_';
   var REDIRECT_GATEWAY = 'monei';
   var CARD_GATEWAY = 'monei_card';
+  // Split layout, then single layout: the field the card renderer marks when the card frame refuses the card.
+  var CARD_REFUSED_MARK = '#monei-insite-card-number.is-invalid, #monei-insite-card-input.is-invalid';
   var WALLET_GATEWAY = 'monei_google_apple';
   var STEPS_ROOT = '#checkoutSteps';
 
@@ -356,10 +358,13 @@ define([
     var errorsBefore = readVisibleErrors(root);
     var startedAt = Date.now();
 
+    // An error left by an earlier attempt must not read as this one's.
     if (cardError) {
-      // An error left by an earlier attempt must not read as this one's.
       cardError.innerText = '';
     }
+    root.querySelectorAll(CARD_REFUSED_MARK).forEach(function (field) {
+      field.classList.remove('is-invalid');
+    });
 
     return new Promise(function (resolve) {
       var isSubmitted = false;
@@ -387,11 +392,11 @@ define([
 
         return errors[0] || cardText || null;
       };
-      // The card renderer locks its button before it asks the card frame for a token, and unlocks it when its own
-      // checks or the card frame refuse. Unlocked with no request sent means the store got nothing. The error text
-      // cannot tell: it can equal the one of the attempt before, and the card frame can clear it at once.
+      // The error text cannot tell a refusal: it can equal the one of the attempt before, and the card frame can
+      // clear it at once. The unlocked button cannot either: selecting the method again unlocks it while the card
+      // frame still makes the token. The renderer marks the card field only when the card frame refused.
       var isCardRefused = function () {
-        return gateway === CARD_GATEWAY && !isRendererBusy(findRenderer(gateway));
+        return gateway === CARD_GATEWAY && root.querySelector(CARD_REFUSED_MARK) !== null;
       };
       var checkReaction = function () {
         var error;
@@ -402,7 +407,7 @@ define([
         }
         error = readNewError();
         if (!error && isCardRefused()) {
-          error = readVisibleErrors(root)[0] || CARD_REFUSED_MESSAGE;
+          error = CARD_REFUSED_MESSAGE;
         }
         if (error) {
           settle({status: 'error', message: error});
@@ -415,6 +420,11 @@ define([
       window.addEventListener('beforeunload', onLeave);
       window.addEventListener('pagehide', onLeave);
       button.click();
+      // The renderer unlocks its button in the same click when its own checks fail, before it asks the card frame.
+      if (!isSubmitted && gateway === CARD_GATEWAY && !isRendererBusy(findRenderer(gateway))) {
+        settle({status: 'error', message: readVisibleErrors(root)[0] || CARD_REFUSED_MESSAGE});
+        return;
+      }
       poller = setInterval(checkReaction, POLL_MS);
     });
   };
