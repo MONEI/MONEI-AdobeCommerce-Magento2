@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0 (2026-12-22)
+
+* fix: monei_place_order reports a refused card as error, not unknown (#112) ([28078a1](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/28078a1)), closes [#112](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/112)
+* feat: WebMCP checkout tools for browser agents, and cent rounding at every payment site (#111) ([8c219d7](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/8c219d7)), closes [#111](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/111)
+
 ## <small>2.7.2 (2026-12-21)</small>
 
 * fix: send the agent feed without echo and exit (#110) ([f0ef1e2](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/f0ef1e2)), closes [#110](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/110)
