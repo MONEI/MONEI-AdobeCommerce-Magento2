@@ -1,5 +1,10 @@
 # Changelog
 
+## <small>2.8.1 (2026-12-22)</small>
+
+* fix: one place order attempt at a time for the card, and an error for every store failure (#114) ([5fd9dfe](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/5fd9dfe)), closes [#114](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/114)
+* fix: show the card error in the split layout and report refusals exactly (#113) ([263ca2c](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/263ca2c)), closes [#113](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/113)
+
 ## 2.8.0 (2026-12-22)
 
 * fix: monei_place_order reports a refused card as error, not unknown (#112) ([28078a1](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/28078a1)), closes [#112](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/112)
