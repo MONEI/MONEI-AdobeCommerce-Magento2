@@ -61,7 +61,8 @@ define([
     // Why the card step refused the last place order attempt, null while it runs and after a token.
     // webmcp/checkout-tools.js reads it: the text on the page also changes while the buyer types.
     cardRefusal: null,
-    isTokenPending: false,
+    // From the place order click until the card or the store refuses it. A successful attempt leaves the page.
+    isAttemptPending: false,
     idCardHolderInput: 'monei-insite-cardholder-name',
     idCardInput: 'monei-insite-card-input',
     idCardNumber: 'monei-insite-card-number',
@@ -158,14 +159,14 @@ define([
       if ($.trim($('#' + this.getMountElementId()).html()) === '') {
         fullScreenLoader.startLoader();
         this.isPlaceOrderActionAllowed(false);
-        this.isTokenPending = false;
+        this.isAttemptPending = false;
 
         this.renderCard();
 
         fullScreenLoader.stopLoader();
       } else {
-        // Ensure button is enabled if card input already exists, unless an attempt waits for its token
-        this.isPlaceOrderActionAllowed(!this.isTokenPending);
+        // Ensure button is enabled if card input already exists, unless an attempt is running
+        this.isPlaceOrderActionAllowed(!this.isAttemptPending);
       }
     },
 
@@ -498,8 +499,8 @@ define([
       }
 
       // The locked button only looks disabled: Enter still clicks it. Core unlocks it on a billing address change,
-      // also while a token is pending.
-      if (this.isTokenPending || !this.isPlaceOrderActionAllowed()) {
+      // also while an attempt is running.
+      if (this.isAttemptPending || !this.isPlaceOrderActionAllowed()) {
         return false;
       }
 
@@ -511,27 +512,24 @@ define([
 
       if (this.validate() && additionalValidators.validate()) {
         fullScreenLoader.startLoader();
-        this.isTokenPending = true;
+        this.isAttemptPending = true;
         // submit() rather than monei.createToken(component): a CardGroup rejects
         // createToken with "Index is not registered", and submit() works for both
         // layouts.
         this.getCardComponent()
           .submit()
           .then(function (result) {
-            self.isTokenPending = false;
-            fullScreenLoader.stopLoader();
             if (result.error) {
               // Inform the user if there was an error.
               self.container.classList.add('is-invalid');
               self.refuseCard(result.error);
             } else {
+              fullScreenLoader.stopLoader();
               self.createOrderInMagento(result.token);
             }
           })
           .catch(function (error) {
             console.error('Card Error', error);
-            self.isTokenPending = false;
-            fullScreenLoader.stopLoader();
             self.refuseCard($.mage.__('There was an error processing your payment. Please try again.'));
           });
 
@@ -551,7 +549,12 @@ define([
     refuseCard: function (message) {
       this.cardRefusal = message;
       this.errorText.innerText = message;
-      this.isPlaceOrderActionAllowed(true);
+      this.releasePlaceOrder();
+    },
+
+    releasePlaceOrder: function () {
+      this.isAttemptPending = false;
+      this._super();
     },
 
     validate: function () {

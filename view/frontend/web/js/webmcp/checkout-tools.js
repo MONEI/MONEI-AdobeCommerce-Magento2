@@ -389,8 +389,7 @@ define([
           return;
         }
         // Only the card renderer knows that its attempt ended with no token. The page cannot tell: its errors also
-        // change while the buyer edits a field, and selecting the method again unlocks the button while the card
-        // frame still makes the token.
+        // change while the buyer edits a field.
         error = gateway === CARD_GATEWAY ? renderer.cardRefusal : readNewError();
         if (error) {
           settle({status: 'error', message: error});
