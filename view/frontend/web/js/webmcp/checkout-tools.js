@@ -387,19 +387,13 @@ define([
 
         return errors[0] || cardText || null;
       };
-
-      $(document).on('ajaxSend', onAjaxSend);
-      window.addEventListener('beforeunload', onLeave);
-      window.addEventListener('pagehide', onLeave);
-      button.click();
-      // The card renderer locks its button before it asks the card frame for a token, and unlocks it in the
-      // same click when its own checks fail. Unlocked now means nothing was sent, also when the check shows the
-      // same error text as the attempt before.
-      if (!isSubmitted && gateway === CARD_GATEWAY && !isRendererBusy(findRenderer(gateway))) {
-        settle({status: 'error', message: readVisibleErrors(root)[0] || CARD_REFUSED_MESSAGE});
-        return;
-      }
-      poller = setInterval(function () {
+      // The card renderer locks its button before it asks the card frame for a token, and unlocks it when its own
+      // checks or the card frame refuse. Unlocked with no request sent means the store got nothing. The error text
+      // cannot tell: it can equal the one of the attempt before, and the card frame can clear it at once.
+      var isCardRefused = function () {
+        return gateway === CARD_GATEWAY && !isRendererBusy(findRenderer(gateway));
+      };
+      var checkReaction = function () {
         var error;
 
         if (isSubmitted) {
@@ -407,12 +401,21 @@ define([
           return;
         }
         error = readNewError();
+        if (!error && isCardRefused()) {
+          error = readVisibleErrors(root)[0] || CARD_REFUSED_MESSAGE;
+        }
         if (error) {
           settle({status: 'error', message: error});
         } else if (Date.now() - startedAt >= REACTION_TIMEOUT_MS) {
           settle(NO_REACTION_RESULT);
         }
-      }, POLL_MS);
+      };
+
+      $(document).on('ajaxSend', onAjaxSend);
+      window.addEventListener('beforeunload', onLeave);
+      window.addEventListener('pagehide', onLeave);
+      button.click();
+      poller = setInterval(checkReaction, POLL_MS);
     });
   };
 
