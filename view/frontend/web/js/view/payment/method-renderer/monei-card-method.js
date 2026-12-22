@@ -61,6 +61,7 @@ define([
     // Why the card step refused the last place order attempt, null while it runs and after a token.
     // webmcp/checkout-tools.js reads it: the text on the page also changes while the buyer types.
     cardRefusal: null,
+    isTokenPending: false,
     idCardHolderInput: 'monei-insite-cardholder-name',
     idCardInput: 'monei-insite-card-input',
     idCardNumber: 'monei-insite-card-number',
@@ -157,13 +158,15 @@ define([
       if ($.trim($('#' + this.getMountElementId()).html()) === '') {
         fullScreenLoader.startLoader();
         this.isPlaceOrderActionAllowed(false);
+        this.isTokenPending = false;
 
         this.renderCard();
 
         fullScreenLoader.stopLoader();
       } else {
-        // Ensure button is enabled if card input already exists
-        this.isPlaceOrderActionAllowed(true);
+        // Ensure button is enabled if card input already exists. A pending token still ends in an order,
+        // so a second click would send a second payment.
+        this.isPlaceOrderActionAllowed(!this.isTokenPending);
       }
     },
 
@@ -503,12 +506,14 @@ define([
 
       if (this.validate() && additionalValidators.validate()) {
         fullScreenLoader.startLoader();
+        this.isTokenPending = true;
         // submit() rather than monei.createToken(component): a CardGroup rejects
         // createToken with "Index is not registered", and submit() works for both
         // layouts.
         this.getCardComponent()
           .submit()
           .then(function (result) {
+            self.isTokenPending = false;
             fullScreenLoader.stopLoader();
             if (result.error) {
               // Inform the user if there was an error.
@@ -520,6 +525,7 @@ define([
           })
           .catch(function (error) {
             console.error('Card Error', error);
+            self.isTokenPending = false;
             fullScreenLoader.stopLoader();
             self.refuseCard($.mage.__('There was an error processing your payment. Please try again.'));
           });

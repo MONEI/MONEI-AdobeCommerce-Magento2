@@ -58,13 +58,14 @@ const openCardCheckout = (layout) => {
   $.mage = {__: (text) => text};
   $.ajaxTransport('+*', () => ({send() {}, abort() {}}));
 
+  const renderFrame = (container) => (container.innerHTML = '<iframe></iframe>');
   const cardFrame = {
     submit: () => new Promise(() => {}),
-    render() {},
+    render: renderFrame,
     destroy() {},
     updateProps() {}
   };
-  const createPart = () => ({render() {}, destroy() {}});
+  const createPart = () => ({render: renderFrame, destroy() {}});
   const createCard = (props) => Object.assign(cardFrame, {onChange: props.onChange});
   let adapter;
   let renderer;
@@ -115,6 +116,7 @@ const openCardCheckout = (layout) => {
     },
     'Magento_Checkout/js/view/payment/default': createClass({
       initialize() {},
+      selectPaymentMethod: () => true,
       getCode: () => CARD,
       getTitle: () => 'Card'
     }),
@@ -150,6 +152,7 @@ const openCardCheckout = (layout) => {
     // Copied out of the jsdom realm, or deepEqual refuses the prototype.
     placeOrder: async () => ({...(await adapter.placeOrder({method: 'card'}))}),
     cardFrame,
+    selectCardAgain: () => renderer.selectPaymentMethod(),
     requests,
     showBillingError: () =>
       window.document
@@ -212,5 +215,21 @@ test('a failed token request is an error the buyer sees, and the next attempt st
 
   assert.deepEqual(retried, {status: 'submitted'});
   assert.equal(readCardError(), '');
+  assert.deepEqual(requests, [CREATE_PAYMENT_URL]);
+});
+
+test('selecting the card again while its token is pending does not allow a second payment', async () => {
+  const {placeOrder, cardFrame, selectCardAgain, requests} = openCardCheckout('split');
+  cardFrame.submit = async () => {
+    await wait(300);
+    return {token: 'token'};
+  };
+
+  const firstAttempt = placeOrder();
+  selectCardAgain();
+  const secondAttempt = await placeOrder();
+
+  assert.equal(secondAttempt.status, 'error');
+  assert.deepEqual(await firstAttempt, {status: 'submitted'});
   assert.deepEqual(requests, [CREATE_PAYMENT_URL]);
 });
