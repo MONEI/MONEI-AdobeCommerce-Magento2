@@ -58,6 +58,9 @@ define([
     cardInput: null,
     cardGroup: null,
     cardGroupParts: [],
+    // Why the card step refused the last place order attempt, null while it runs and after a token.
+    // webmcp/checkout-tools.js reads it: the text on the page also changes while the buyer types.
+    cardRefusal: null,
     idCardHolderInput: 'monei-insite-cardholder-name',
     idCardInput: 'monei-insite-card-input',
     idCardNumber: 'monei-insite-card-number',
@@ -219,16 +222,9 @@ define([
         currency: this.getCurrencyCode(),
         language: this.language,
         style: theme.style,
+        // A group reports only {complete, error}, and the error only once the field is left or submitted.
         onChange: function (event) {
-          if (event.isTouched && event.error) {
-            self.errorText.innerText = event.error;
-          } else {
-            self.errorText.innerText = '';
-          }
-
-          if (event.brand) {
-            self.updateCardBrandDisplay(event.brand);
-          }
+          self.errorText.innerText = event.error || '';
         },
         onEnter: function () {
           if (self.isPlaceOrderActionAllowed()) {
@@ -501,6 +497,9 @@ define([
 
       //Disable the button of place order
       this.isPlaceOrderActionAllowed(false);
+      this.cardRefusal = null;
+      this.container.classList.remove('is-invalid');
+      this.errorText.innerText = '';
 
       if (this.validate() && additionalValidators.validate()) {
         fullScreenLoader.startLoader();
@@ -514,8 +513,7 @@ define([
             if (result.error) {
               // Inform the user if there was an error.
               self.container.classList.add('is-invalid');
-              self.errorText.innerText = result.error;
-              self.isPlaceOrderActionAllowed(true);
+              self.refuseCard(result.error);
             } else {
               self.createOrderInMagento(result.token);
             }
@@ -523,8 +521,7 @@ define([
           .catch(function (error) {
             console.error('Card Error', error);
             fullScreenLoader.stopLoader();
-            //Enable the button of place order
-            self.isPlaceOrderActionAllowed(true);
+            self.refuseCard($.mage.__('There was an error processing your payment. Please try again.'));
           });
 
         return false;
@@ -533,6 +530,17 @@ define([
       this.isPlaceOrderActionAllowed(true);
 
       return false;
+    },
+
+    /**
+     * End a place order attempt that sent nothing to the store: show why and unlock the button.
+     *
+     * @param {String} message
+     */
+    refuseCard: function (message) {
+      this.cardRefusal = message;
+      this.errorText.innerText = message;
+      this.isPlaceOrderActionAllowed(true);
     },
 
     validate: function () {
