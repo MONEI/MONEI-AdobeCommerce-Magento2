@@ -52,6 +52,10 @@
     type="Monei\MoneiPayment\Service\Api\GetPayment"
   />
   <preference
+    for="Monei\MoneiPayment\Api\Service\GetPaymentMethodsInterface"
+    type="Monei\MoneiPayment\Service\Api\GetPaymentMethods"
+  />
+  <preference
     for="Monei\MoneiPayment\Api\Service\CancelPaymentInterface"
     type="Monei\MoneiPayment\Service\Api\CancelPayment"
   />
@@ -561,6 +565,18 @@
       <argument name="logger" xsi:type="object">Monei\MoneiPayment\Service\Logger</argument>
       <argument name="exceptionHandler" xsi:type="object">Monei\MoneiPayment\Service\Api\ApiExceptionHandler</argument>
       <argument name="apiClient" xsi:type="object">Monei\MoneiPayment\Service\Api\MoneiApiClient</argument>
+    </arguments>
+  </type>
+
+  <type name="Monei\MoneiPayment\Service\GetPaymentMethods">
+    <arguments>
+      <argument name="logger" xsi:type="object">Monei\MoneiPayment\Service\Logger</argument>
+      <argument name="exceptionHandler" xsi:type="object">Monei\MoneiPayment\Service\Api\ApiExceptionHandler</argument>
+      <argument name="apiClient" xsi:type="object">Monei\MoneiPayment\Service\Api\MoneiApiClient</argument>
+      <argument name="moduleConfig" xsi:type="object">
+        Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface
+      </argument>
+      <argument name="registryAccountId" xsi:type="object">Monei\MoneiPayment\Registry\AccountId</argument>
     </arguments>
   </type>
 
