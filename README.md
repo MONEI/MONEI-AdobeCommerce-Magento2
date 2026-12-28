@@ -144,6 +144,13 @@ The button needs an `https` store URL that MONEI accepts. Otherwise the page sho
 
 For development, point the module at another broker with the `MONEI_CONNECT_BASE_URL` environment variable (or a PHP constant of that name). The broker accepts only a public `https` callback URL, so a local store needs a tunnel.
 
+### Payment methods from MONEI
+
+The checkout shows a MONEI method only when it is on in Magento and on in MONEI. The store keeps the list from MONEI for 5 minutes. To use a change sooner, wait one minute after it, open **Stores → Configuration → Sales → Payment Methods → MONEI**, pick the scope and click **Refresh payment methods**.
+
+- **Settings save.** A save does not change the switch of a method. When you change the keys, the Account ID, the mode or a switch, a notice names the methods that are on in Magento and off in MONEI.
+- **No answer or a rejected API key.** The checkout uses the last list for up to 1 hour, then hides the MONEI methods. Other payment methods keep working. When MONEI rejects the key at the checkout, a system message in the admin names the store views that have a MONEI method on.
+
 ## Sell through AI agents
 
 AI shopping agents can buy from your store through MONEI. MONEI asks the store for prices and stock, the store places a guest order, and the buyer pays it with MONEI Card or Bizum. The MONEI payment callback pays the order. A cron job cancels agent orders that have no payment 24 hours after the last attempt.

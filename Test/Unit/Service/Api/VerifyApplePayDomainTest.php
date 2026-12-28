@@ -21,7 +21,8 @@ use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Api\VerifyApplePayDomain;
 use Monei\MoneiPayment\Service\Logger;
-use Monei\ApiException;
+use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
+use Monei\Internal\GuzzleHttp\Psr7\Response;
 use Monei\MoneiClient;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -35,6 +36,8 @@ use PHPUnit\Framework\TestCase;
  */
 class VerifyApplePayDomainTest extends TestCase
 {
+    use PaymentMethodsFakes;
+
     /**
      * VerifyApplePayDomain service instance
      *
@@ -163,34 +166,28 @@ class VerifyApplePayDomainTest extends TestCase
     }
 
     /**
-     * Test execute with API exception
+     * Bug: the call has the 35 s limit of the SDK, so a settings save hangs in an outage; or a domain that MONEI
+     * refuses is logged as registered.
      *
      * @return void
      */
-    public function testExecuteWithApiException(): void
+    public function testARefusedDomainFailsWithinTheShortLimits(): void
     {
-        $domain = 'invalid-domain.com';
+        $this->setUpPaymentMethodsFakes();
+        $this->monei->append(new Response(400, [], '{"message":"domain refused"}'));
+        $service = new VerifyApplePayDomain(
+            $this->_loggerMock,
+            new ApiExceptionHandler($this->_loggerMock),
+            $this->moneiApiClient()
+        );
 
-        // Create API exception
-        $apiException = new ApiException('Domain verification failed');
-
-        // Configure ApplePayDomainApi to throw the exception
-        $this
-            ->_applePayDomainApiMock
-            ->method('register')
-            ->willThrowException($apiException);
-
-        // Configure exception handler to rethrow as LocalizedException
-        $this
-            ->_exceptionHandlerMock
-            ->method('handle')
-            ->withAnyParameters()
-            ->willThrowException(new LocalizedException(__('Domain verification failed')));
-
-        $this->expectException(LocalizedException::class);
-        $this->expectExceptionMessage('Domain verification failed');
-
-        $this->_verifyApplePayDomainService->execute($domain);
+        try {
+            $service->execute('shop.example', 1);
+            $this->fail('The refused domain counts as registered.');
+        } catch (LocalizedException $e) {
+            $options = $this->monei->getLastOptions();
+            $this->assertSame([5, 3], [$options['timeout'], $options['connect_timeout']]);
+        }
     }
 
     /**

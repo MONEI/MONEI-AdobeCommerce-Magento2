@@ -12,4 +12,11 @@
       <argument name="escaper" xsi:type="object">Magento\Framework\Escaper</argument>
     </arguments>
   </type>
+  <type name="Magento\Framework\Notification\MessageList">
+    <arguments>
+      <argument name="messages" xsi:type="array">
+        <item name="monei_rejected_api_key" xsi:type="string">Monei\MoneiPayment\Model\System\Message\RejectedApiKey</item>
+      </argument>
+    </arguments>
+  </type>
 </config>

@@ -84,6 +84,7 @@ class Monei
         self::BIZUM_CODE => [PaymentMethods::PAYMENT_METHODS_BIZUM],
         self::GOOGLE_APPLE_CODE => [self::MONEI_GOOGLE_CODE, self::MONEI_APPLE_CODE],
         self::CARD_CODE => [PaymentMethods::PAYMENT_METHODS_CARD],
+        self::CC_VAULT_CODE => [PaymentMethods::PAYMENT_METHODS_CARD],
         self::MULTIBANCO_REDIRECT_CODE => [PaymentMethods::PAYMENT_METHODS_MULTIBANCO],
         self::MBWAY_REDIRECT_CODE => [PaymentMethods::PAYMENT_METHODS_MBWAY],
         self::PAYPAL_CODE => [PaymentMethods::PAYMENT_METHODS_PAYPAL],

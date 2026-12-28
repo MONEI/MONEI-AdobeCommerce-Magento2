@@ -13,21 +13,25 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Model;
 
+use Magento\Framework\App\RequestInterface;
 use Magento\Framework\UrlInterface;
+use Magento\Framework\View\Asset\Repository;
+use Magento\Framework\View\Design\Theme\ThemeProviderInterface;
+use Magento\Store\Model\App\Emulation;
+use Magento\Store\Model\Store;
 use Magento\Store\Model\StoreManagerInterface;
-use Monei\Model\PaymentMethods;
-use Monei\MoneiPayment\Api\Config\AllMoneiPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Config\MoneiBizumPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Config\MoneiCardPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Config\MoneiGoogleApplePaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Config\MoneiPaypalPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Service\GetPaymentMethodsInterface;
+use Monei\Internal\GuzzleHttp\Psr7\Response;
 use Monei\MoneiPayment\Helper\PaymentMethod;
 use Monei\MoneiPayment\Model\CheckoutConfigProvider;
+use Monei\MoneiPayment\Model\Config\AllMoneiPaymentModuleConfig;
+use Monei\MoneiPayment\Model\Config\MoneiBizumPaymentModuleConfig;
+use Monei\MoneiPayment\Model\Config\MoneiCardPaymentModuleConfig;
+use Monei\MoneiPayment\Model\Config\MoneiGoogleApplePaymentModuleConfig;
+use Monei\MoneiPayment\Model\Config\MoneiPaymentModuleConfig;
+use Monei\MoneiPayment\Model\Config\MoneiPaypalPaymentModuleConfig;
 use Monei\MoneiPayment\Service\Shared\ApplePayAvailability;
 use Monei\MoneiPayment\Service\Shared\GooglePayAvailability;
-use PHPUnit\Framework\MockObject\MockObject;
+use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -35,288 +39,155 @@ use PHPUnit\Framework\TestCase;
  */
 class CheckoutConfigProviderTest extends TestCase
 {
-    /**
-     * CheckoutConfigProvider instance
-     *
-     * @var CheckoutConfigProvider
-     */
-    private $_checkoutConfigProvider;
+    use PaymentMethodsFakes;
 
-    /**
-     * URL builder mock
-     *
-     * @var MockObject|UrlInterface
-     */
-    private $_urlBuilderMock;
+    private const DEFAULT_ICONS = [
+        'visa',
+        'mastercard',
+        'amex',
+        'discover',
+        'diners',
+        'jcb',
+        'unionpay',
+        'maestro',
+        'default',
+    ];
 
-    /**
-     * All Monei payment config mock
-     *
-     * @var MockObject|AllMoneiPaymentModuleConfigInterface
-     */
-    private $_allMoneiPaymentModuleConfigMock;
-
-    /**
-     * Monei payment config mock
-     *
-     * @var MockObject|MoneiPaymentModuleConfigInterface
-     */
-    private $_moneiPaymentConfigMock;
-
-    /**
-     * Monei card payment config mock
-     *
-     * @var MockObject|MoneiCardPaymentModuleConfigInterface
-     */
-    private $_moneiCardPaymentConfigMock;
-
-    /**
-     * Monei Google/Apple payment config mock
-     *
-     * @var MockObject|MoneiGoogleApplePaymentModuleConfigInterface
-     */
-    private $_moneiGoogleApplePaymentConfigMock;
-
-    /**
-     * Monei Bizum payment config mock
-     *
-     * @var MockObject|MoneiBizumPaymentModuleConfigInterface
-     */
-    private $_moneiBizumPaymentModuleConfigMock;
-
-    /**
-     * Monei PayPal payment config mock
-     *
-     * @var MockObject|MoneiPaypalPaymentModuleConfigInterface
-     */
-    private $_moneiPaypalPaymentModuleConfigMock;
-
-    /**
-     * Google Pay availability mock
-     *
-     * @var MockObject|GooglePayAvailability
-     */
-    private $_googlePayAvailabilityMock;
-
-    /**
-     * Apple Pay availability mock
-     *
-     * @var MockObject|ApplePayAvailability
-     */
-    private $_applePayAvailabilityMock;
-
-    /**
-     * Store manager mock
-     *
-     * @var MockObject|StoreManagerInterface
-     */
-    private $_storeManagerMock;
-
-    /**
-     * Payment method helper mock
-     *
-     * @var MockObject|PaymentMethod
-     */
-    private $_paymentMethodHelperMock;
-
-    /**
-     * Get payment methods service mock
-     *
-     * @var MockObject|GetPaymentMethodsInterface
-     */
-    private $_getPaymentMethodsMock;
-
-
-
-    /**
-     * Set up test environment
-     *
-     * @return void
-     */
     protected function setUp(): void
     {
-        $this->_urlBuilderMock = $this->createMock(UrlInterface::class);
-        $this->_allMoneiPaymentModuleConfigMock = $this->createMock(AllMoneiPaymentModuleConfigInterface::class);
-        $this->_moneiPaymentConfigMock = $this->createMock(MoneiPaymentModuleConfigInterface::class);
-        $this->_moneiCardPaymentConfigMock = $this->createMock(MoneiCardPaymentModuleConfigInterface::class);
-        $this->_moneiGoogleApplePaymentConfigMock = $this->createMock(MoneiGoogleApplePaymentModuleConfigInterface::class);
-        $this->_moneiBizumPaymentModuleConfigMock = $this->createMock(MoneiBizumPaymentModuleConfigInterface::class);
-        $this->_moneiPaypalPaymentModuleConfigMock = $this->createMock(MoneiPaypalPaymentModuleConfigInterface::class);
-        $this->_googlePayAvailabilityMock = $this->createMock(GooglePayAvailability::class);
-        $this->_applePayAvailabilityMock = $this->createMock(ApplePayAvailability::class);
-        $this->_storeManagerMock = $this->createMock(StoreManagerInterface::class);
-        $this->_paymentMethodHelperMock = $this->createMock(PaymentMethod::class);
-        $this->_getPaymentMethodsMock = $this->createMock(GetPaymentMethodsInterface::class);
-
-        $this->_checkoutConfigProvider = new CheckoutConfigProvider(
-            $this->_urlBuilderMock,
-            $this->_allMoneiPaymentModuleConfigMock,
-            $this->_moneiPaymentConfigMock,
-            $this->_moneiCardPaymentConfigMock,
-            $this->_moneiGoogleApplePaymentConfigMock,
-            $this->_moneiBizumPaymentModuleConfigMock,
-            $this->_moneiPaypalPaymentModuleConfigMock,
-            $this->_googlePayAvailabilityMock,
-            $this->_applePayAvailabilityMock,
-            $this->_storeManagerMock,
-            $this->_paymentMethodHelperMock,
-            $this->_getPaymentMethodsMock
-        );
+        $this->setUpPaymentMethodsFakes();
+        $this->config['default/0/payment/monei/test_account_id'] = 'acc_a';
+        $this->config['default/0/general/locale/code'] = 'es_ES';
     }
 
     /**
-     * Test getConfig method
-     *
-     * @return void
+     * The checkout config is serialized into window.checkoutConfig and served to every shopper. The secret API key
+     * must never appear in it, at any depth, under any key name: only a boolean "is it configured" flag.
      */
-    public function testGetConfig(): void
+    public function testTheConfigHasTheAccountAndNeverTheApiKey(): void
     {
-        // Mock store
-        $storeMock = $this->createMock(\Magento\Store\Api\Data\StoreInterface::class);
-        $storeMock
-            ->expects($this->any())
-            ->method('getId')
-            ->willReturn(1);
+        $this->config['default/0/payment/monei_card/active'] = '1';
+        $this->monei->append(self::methodList('card'));
 
-        $this
-            ->_storeManagerMock
-            ->expects($this->any())
-            ->method('getStore')
-            ->willReturn($storeMock);
+        $config = $this->configProvider()->getConfig();
 
-        // Mock isEnabled method
-        $this
-            ->_moneiPaymentConfigMock
-            ->expects($this->any())
-            ->method('isEnabled')
-            ->willReturn(true);
-
-        // Mock getTitle method
-        $this
-            ->_moneiPaymentConfigMock
-            ->expects($this->any())
-            ->method('getTitle')
-            ->willReturn('MONEI Payment');
-
-        // Mock getDescription method
-        $this
-            ->_moneiPaymentConfigMock
-            ->expects($this->any())
-            ->method('getDescription')
-            ->willReturn('Pay with MONEI');
-
-        // Mock getApiKey method
-        $this
-            ->_moneiPaymentConfigMock
-            ->expects($this->any())
-            ->method('getApiKey')
-            ->willReturn('api_key_test_123');
-
-        // Mock getAccountId method
-        $this
-            ->_moneiPaymentConfigMock
-            ->expects($this->atLeastOnce())
-            ->method('getAccountId')
-            ->willReturn('account_123');
-
-        // Mock URL builder
-        $this
-            ->_urlBuilderMock
-            ->expects($this->atLeastOnce())
-            ->method('getUrl')
-            ->willReturn('https://example.com/monei/payment/action');
-
-        // Mock payment methods response
-        $paymentMethodsResponse = $this->createMock(PaymentMethods::class);
-        $paymentMethodsResponse
-            ->expects($this->once())
-            ->method('getPaymentMethods')
-            ->willReturn(['card', 'paypal', 'bizum']);
-
-        $this
-            ->_getPaymentMethodsMock
-            ->expects($this->once())
-            ->method('execute')
-            ->willReturn($paymentMethodsResponse);
-
-        // Mock payment method helper
-        $paymentMethodDetails = [
-            'default' => [
-                'name' => 'Card',
-                'icon' => 'http://example.com/img/cards/default.svg',
-                'width' => '40px',
-                'height' => '22px'
-            ],
-            'visa' => [
-                'name' => 'Visa',
-                'icon' => 'http://example.com/img/cards/visa.svg',
-                'width' => '40px',
-                'height' => '22px'
-            ],
-            'mastercard' => [
-                'name' => 'MasterCard',
-                'icon' => 'http://example.com/img/cards/mastercard.svg',
-                'width' => '40px',
-                'height' => '22px'
-            ],
-            'paypal' => [
-                'name' => 'PayPal',
-                'icon' => 'http://example.com/img/paypal.svg',
-                'width' => '83px',
-                'height' => '22px'
-            ],
-            'bizum' => [
-                'name' => 'Bizum',
-                'icon' => 'http://example.com/img/bizum.svg',
-                'width' => '70px',
-                'height' => '22px'
-            ]
-        ];
-
-        $this
-            ->_paymentMethodHelperMock
-            ->expects($this->any())
-            ->method('getPaymentMethodDetails')
-            ->willReturn($paymentMethodDetails);
-
-        $this
-            ->_paymentMethodHelperMock
-            ->expects($this->any())
-            ->method('getIconFromPaymentType')
-            ->willReturn('http://example.com/img/cards/default.svg');
-
-        $this
-            ->_paymentMethodHelperMock
-            ->expects($this->any())
-            ->method('getPaymentMethodDimensions')
-            ->willReturn(['width' => '40px', 'height' => '22px']);
-
-        $config = $this->_checkoutConfigProvider->getConfig();
-
-        $this->assertArrayHasKey('payment', $config);
-        $this->assertArrayHasKey('monei', $config['payment']);
-        $this->assertArrayHasKey('monei_card', $config['payment']);
-        $this->assertArrayHasKey('monei_bizum', $config['payment']);
-        $this->assertArrayHasKey('monei_google_apple', $config['payment']);
-        $this->assertArrayHasKey('monei_paypal', $config['payment']);
-
-        // Check account ID
-        $this->assertEquals('account_123', $config['payment']['monei_card']['accountId']);
-
-        // The checkout config is serialized into window.checkoutConfig and served to every
-        // shopper. The secret API key must never appear in it - at any depth, under any key
-        // name - only a boolean "is it configured" flag.
-        $this->assertArrayNotHasKey('moneiApiKey', $config);
-        $this->assertTrue($config['moneiApiKeyIsSet']);
-        $this->assertStringNotContainsString(
-            'api_key_test_123',
-            json_encode($config),
-            'The MONEI API key leaked into the checkout config sent to the browser.'
+        $this->assertSame('acc_a', $config['payment']['monei_card']['accountId']);
+        $this->assertSame(
+            'https://shop.example/monei/payment/redirect',
+            $config['payment']['monei']['redirectUrl']
         );
+        $this->assertTrue($config['moneiApiKeyIsSet']);
+        $this->assertStringNotContainsString('pk_test_a', json_encode($config));
+    }
 
-        // Check redirect URLs
-        $this->assertEquals('https://example.com/monei/payment/action', $config['payment']['monei']['redirectUrl']);
-        $this->assertEquals('https://example.com/monei/payment/action', $config['payment']['monei']['cancelOrderUrl']);
-        $this->assertEquals('https://example.com/monei/payment/action', $config['payment']['monei']['completeUrl']);
+    /**
+     * Bug: the config always has an empty list and the default brands.
+     */
+    public function testAGoodAnswerGivesTheMethodsAndTheCardBrands(): void
+    {
+        $this->config['default/0/payment/monei_google_apple/active'] = '1';
+        $this->monei->append(new Response(
+            200,
+            [],
+            '{"paymentMethods":["card","googlePay"],"metadata":{"card":{"brands":["VISA"]}}}'
+        ));
+
+        $config = $this->configProvider()->getConfig();
+
+        $wallets = $config['payment']['monei_google_apple'];
+        $this->assertSame(['card', 'googlePay'], $wallets['availablePaymentMethods']);
+        $this->assertSame([true, false], [$wallets['isEnabledGooglePay'], $wallets['isEnabledApplePay']]);
+        $this->assertSame(['visa', 'default'], array_keys($config['payment']['monei_card']['icons']));
+        $this->assertSame(['visa', 'default'], array_keys($config['vault']['monei_cc_vault']['icons']));
+        $this->assertSame(
+            ['visa' => 'visa', 'Visa' => 'visa', 'VISA' => 'visa', 'default' => 'default'],
+            $config['vault']['monei_cc_vault']['card_icons']
+        );
+        $this->assertCount(1, $this->moneiKeys);
+    }
+
+    /**
+     * Bug: the cart and the checkout render empty in an outage, or wait for several timeouts.
+     */
+    public function testAnOutageTurnsGooglePayOffAndKeepsTheDefaultCardIcons(): void
+    {
+        $this->config['default/0/payment/monei_google_apple/active'] = '1';
+        $this->monei->append(self::timeout());
+
+        $config = $this->configProvider()->getConfig();
+
+        $wallets = $config['payment']['monei_google_apple'];
+        $this->assertSame([], $wallets['availablePaymentMethods']);
+        $this->assertSame([false, false], [$wallets['isEnabledGooglePay'], $wallets['isEnabledApplePay']]);
+        $this->assertSame(self::DEFAULT_ICONS, array_keys($config['payment']['monei_card']['icons']));
+        $this->assertCount(1, $this->moneiKeys);
+    }
+
+    /**
+     * Bug: a shop that does not use MONEI waits for MONEI.
+     */
+    public function testNoRequestWhenNoMoneiMethodIsOn(): void
+    {
+        $config = $this->configProvider()->getConfig();
+
+        $this->assertFalse($config['moneiPaymentIsEnabled']);
+        $this->assertSame([], $this->moneiKeys);
+    }
+
+    /**
+     * Bug: a page that only builds the objects waits for MONEI.
+     */
+    public function testTheConstructorsSendNoRequest(): void
+    {
+        $this->config['default/0/payment/monei_google_apple/active'] = '1';
+
+        $this->configProvider();
+
+        $this->assertSame([], $this->moneiKeys);
+    }
+
+    /**
+     * Get the provider as a new page request has it
+     *
+     * @return CheckoutConfigProvider
+     */
+    private function configProvider(): CheckoutConfigProvider
+    {
+        $scopeConfig = $this->fakeScopeConfig();
+        $moneiConfig = new MoneiPaymentModuleConfig($scopeConfig);
+        $cardConfig = new MoneiCardPaymentModuleConfig($scopeConfig);
+        $walletConfig = new MoneiGoogleApplePaymentModuleConfig($scopeConfig);
+        $bizumConfig = new MoneiBizumPaymentModuleConfig($scopeConfig);
+        $paypalConfig = new MoneiPaypalPaymentModuleConfig($scopeConfig);
+        $availablePaymentMethods = $this->availablePaymentMethods();
+
+        $urlBuilder = $this->createMock(UrlInterface::class);
+        $urlBuilder->method('getUrl')->willReturnCallback(fn ($path) => 'https://shop.example/' . $path);
+        $store = $this->createMock(Store::class);
+        $store->method('getId')->willReturn($this->currentStore);
+        $storeManager = $this->createMock(StoreManagerInterface::class);
+        $storeManager->method('getStore')->willReturn($store);
+
+        return new CheckoutConfigProvider(
+            $urlBuilder,
+            new AllMoneiPaymentModuleConfig($moneiConfig, $cardConfig, $bizumConfig, $walletConfig, $paypalConfig),
+            $moneiConfig,
+            $cardConfig,
+            $walletConfig,
+            $bizumConfig,
+            $paypalConfig,
+            new GooglePayAvailability($walletConfig, $availablePaymentMethods),
+            new ApplePayAvailability($walletConfig, $availablePaymentMethods),
+            $storeManager,
+            new PaymentMethod(
+                $this->createMock(RequestInterface::class),
+                $this->createMock(Repository::class),
+                $scopeConfig,
+                $storeManager,
+                $this->createMock(ThemeProviderInterface::class),
+                $this->createMock(Emulation::class)
+            ),
+            $availablePaymentMethods
+        );
     }
 }

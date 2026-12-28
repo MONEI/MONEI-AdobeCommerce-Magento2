@@ -1,11 +1,12 @@
 <?php
 
+declare(strict_types=1);
+
 namespace Monei\MoneiPayment\Test\Unit\Service\Shared;
 
-use Monei\MoneiPayment\Api\Config\MoneiGoogleApplePaymentModuleConfigInterface;
-use Monei\MoneiPayment\Model\Payment\Monei;
+use Monei\MoneiPayment\Model\Config\MoneiGoogleApplePaymentModuleConfig;
 use Monei\MoneiPayment\Service\Shared\ApplePayAvailability;
-use Monei\MoneiPayment\Service\Shared\AvailablePaymentMethods;
+use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -13,128 +14,50 @@ use PHPUnit\Framework\TestCase;
  */
 class ApplePayAvailabilityTest extends TestCase
 {
-    /**
-     * @var MoneiGoogleApplePaymentModuleConfigInterface|\PHPUnit\Framework\MockObject\MockObject
-     */
-    private $googleAppleConfigMock;
-
-    /**
-     * @var AvailablePaymentMethods|\PHPUnit\Framework\MockObject\MockObject
-     */
-    private $availablePaymentMethodsMock;
-
-    /**
-     * @var ApplePayAvailability
-     */
-    private $applePayAvailability;
+    use PaymentMethodsFakes;
 
     protected function setUp(): void
     {
-        $this->googleAppleConfigMock = $this->createMock(MoneiGoogleApplePaymentModuleConfigInterface::class);
-        $this->availablePaymentMethodsMock = $this->createMock(AvailablePaymentMethods::class);
+        $this->setUpPaymentMethodsFakes();
+        $this->config['default/0/payment/monei_google_apple/active'] = '1';
+    }
 
-        $this->applePayAvailability = new ApplePayAvailability(
-            $this->googleAppleConfigMock,
-            $this->availablePaymentMethodsMock
+    public function testItIsAvailableWhenItIsOnInMonei(): void
+    {
+        $this->monei->append(self::methodList('card', 'applePay'));
+
+        $this->assertTrue($this->isAvailable());
+    }
+
+    /**
+     * Bug: the button shows because the other wallet of the same Magento method is on.
+     */
+    public function testItIsNotAvailableWhenOnlyTheOtherWalletIsOnInMonei(): void
+    {
+        $this->monei->append(self::methodList('card', 'googlePay'));
+
+        $this->assertFalse($this->isAvailable());
+    }
+
+    /**
+     * Bug: a shop with the method off shows the button, or waits for MONEI.
+     */
+    public function testItIsNotAvailableAndSendsNoRequestWhenTheMethodIsOffInMagento(): void
+    {
+        $this->config['default/0/payment/monei_google_apple/active'] = '0';
+        $this->monei->append(self::methodList('applePay'));
+
+        $this->assertFalse($this->isAvailable());
+        $this->assertSame([], $this->moneiKeys);
+    }
+
+    private function isAvailable(): bool
+    {
+        $service = new ApplePayAvailability(
+            new MoneiGoogleApplePaymentModuleConfig($this->fakeScopeConfig()),
+            $this->availablePaymentMethods()
         );
-    }
 
-    /**
-     * Test when Apple Pay is enabled in config and available in payment methods
-     */
-    public function testExecuteWhenApplePayIsEnabled(): void
-    {
-        // Configure Apple Pay to be enabled
-        $this
-            ->googleAppleConfigMock
-            ->method('isEnabled')
-            ->willReturn(true);
-
-        // Set Apple Pay to be available in payment methods
-        $availablePaymentMethods = ['card', Monei::MONEI_APPLE_CODE, 'paypal'];
-        $this
-            ->availablePaymentMethodsMock
-            ->method('execute')
-            ->willReturn($availablePaymentMethods);
-
-        // Test the execute method
-        $result = $this->applePayAvailability->execute();
-
-        // Apple Pay should be available
-        $this->assertTrue($result);
-    }
-
-    /**
-     * Test when Apple Pay is disabled in config
-     */
-    public function testExecuteWhenApplePayIsDisabledInConfig(): void
-    {
-        // Configure Apple Pay to be disabled
-        $this
-            ->googleAppleConfigMock
-            ->method('isEnabled')
-            ->willReturn(false);
-
-        // Set Apple Pay to be available in payment methods (but shouldn't matter)
-        $availablePaymentMethods = ['card', Monei::MONEI_APPLE_CODE, 'paypal'];
-        $this
-            ->availablePaymentMethodsMock
-            ->method('execute')
-            ->willReturn($availablePaymentMethods);
-
-        // Test the execute method
-        $result = $this->applePayAvailability->execute();
-
-        // Apple Pay should not be available
-        $this->assertFalse($result);
-    }
-
-    /**
-     * Test when Apple Pay is enabled in config but not available in payment methods
-     */
-    public function testExecuteWhenApplePayIsEnabledButNotAvailable(): void
-    {
-        // Configure Apple Pay to be enabled
-        $this
-            ->googleAppleConfigMock
-            ->method('isEnabled')
-            ->willReturn(true);
-
-        // Set payment methods that don't include Apple Pay
-        $availablePaymentMethods = ['card', 'paypal', 'bizum'];
-        $this
-            ->availablePaymentMethodsMock
-            ->method('execute')
-            ->willReturn($availablePaymentMethods);
-
-        // Test the execute method
-        $result = $this->applePayAvailability->execute();
-
-        // Apple Pay should not be available
-        $this->assertFalse($result);
-    }
-
-    /**
-     * Test when the payment methods service returns null or empty array
-     */
-    public function testExecuteWhenPaymentMethodsAreEmpty(): void
-    {
-        // Configure Apple Pay to be enabled
-        $this
-            ->googleAppleConfigMock
-            ->method('isEnabled')
-            ->willReturn(true);
-
-        // Set empty payment methods
-        $this
-            ->availablePaymentMethodsMock
-            ->method('execute')
-            ->willReturn([]);
-
-        // Test the execute method
-        $result = $this->applePayAvailability->execute();
-
-        // Apple Pay should not be available
-        $this->assertFalse($result);
+        return $service->execute();
     }
 }

@@ -7,15 +7,19 @@ namespace Monei\MoneiPayment\Test\Unit;
 use Magento\Backend\App\Action;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\Action\HttpPostActionInterface;
+use Magento\Framework\Notification\MessageInterface;
 use Magento\Framework\Url;
 use Monei\MoneiPayment\Block\System\Config\Form\Field\ConnectButton;
 use Monei\MoneiPayment\Controller\Adminhtml\Connect\Disconnect;
 use Monei\MoneiPayment\Controller\Adminhtml\Connect\DismissNotice;
 use Monei\MoneiPayment\Controller\Adminhtml\Connect\Start;
+use Monei\MoneiPayment\Controller\Adminhtml\PaymentMethods\Refresh;
 use Monei\MoneiPayment\Block\System\Config\Form\Field\ApiKeyField;
 use Monei\MoneiPayment\Model\Config\Backend\AccountId;
 use Monei\MoneiPayment\Model\Config\Backend\ApiKey;
 use Monei\MoneiPayment\Model\Config\Backend\CredentialValue;
+use Monei\MoneiPayment\Observer\RefreshPaymentMethodsAfterSave;
+use Monei\MoneiPayment\Plugin\HideUnavailablePaymentMethods;
 use Monei\MoneiPayment\Service\Connect\CallbackUrl;
 use PHPUnit\Framework\TestCase;
 use RecursiveDirectoryIterator;
@@ -32,7 +36,7 @@ class ConnectWiringTest extends TestCase
     private const ROOT = __DIR__ . '/../..';
 
     /**
-     * Bug: the start or disconnect route runs without the admin check: without Magento\Backend\App\Action the
+     * Bug: the start, disconnect or refresh route runs without the admin check: without Magento\Backend\App\Action the
      * ADMIN_RESOURCE has no effect, another resource lets a lesser admin in, and a GET route takes a forged link
      * (the framework checks the form key of POST requests only).
      *
@@ -55,7 +59,12 @@ class ConnectWiringTest extends TestCase
 
     public function adminRoutes(): array
     {
-        return ['start' => [Start::class], 'disconnect' => [Disconnect::class], 'dismiss notice' => [DismissNotice::class]];
+        return [
+            'start' => [Start::class],
+            'disconnect' => [Disconnect::class],
+            'dismiss notice' => [DismissNotice::class],
+            'refresh payment methods' => [Refresh::class],
+        ];
     }
 
     /**
@@ -104,6 +113,36 @@ class ConnectWiringTest extends TestCase
             $models
         );
         $this->assertTrue(is_subclass_of(AccountId::class, CredentialValue::class));
+    }
+
+    /**
+     * Bug: a wrong class name in di.xml breaks every admin page, and without the line no merchant sees the message of
+     * a rejected key.
+     */
+    public function testTheSystemMessageOfARejectedKeyIsRegistered(): void
+    {
+        $xml = simplexml_load_file(self::ROOT . '/etc/adminhtml/di.xml');
+        $messages = $xml->xpath(
+            "type[@name='Magento\Framework\Notification\MessageList']//argument[@name='messages']/item"
+        );
+
+        $this->assertCount(1, $messages);
+        $this->assertTrue(is_subclass_of((string) $messages[0], MessageInterface::class));
+    }
+
+    /**
+     * Bug: without its line in the XML, the cart filter or the check after a settings save does not run, and nothing
+     * shows an error.
+     */
+    public function testTheCartFilterAndTheSaveObserverAreRegistered(): void
+    {
+        $plugins = simplexml_load_file(self::ROOT . '/etc/di.xml')
+            ->xpath("type[@name='Magento\Payment\Model\MethodList']/plugin/@type");
+        $observers = simplexml_load_file(self::ROOT . '/etc/adminhtml/events.xml')
+            ->xpath("event[@name='admin_system_config_changed_section_payment']/observer/@instance");
+
+        $this->assertSame([HideUnavailablePaymentMethods::class], array_map('strval', $plugins));
+        $this->assertContains(RefreshPaymentMethodsAfterSave::class, array_map('strval', $observers));
     }
 
     /**

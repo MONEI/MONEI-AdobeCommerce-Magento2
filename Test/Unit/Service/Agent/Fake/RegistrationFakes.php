@@ -88,6 +88,11 @@ trait RegistrationFakes
     ];
 
     /**
+     * @var array<int, string> The name of each store view
+     */
+    protected array $storeNames = [1 => 'English', 2 => 'Spanish', 3 => 'Outlet'];
+
+    /**
      * @var bool web/seo/use_rewrites
      */
     protected bool $rewrites = true;
@@ -214,6 +219,7 @@ trait RegistrationFakes
             $store = $this->createMock(Store::class);
             $store->method('getId')->willReturn($storeId);
             $store->method('getWebsiteId')->willReturn($websiteId);
+            $store->method('getName')->willReturn($this->storeNames[$storeId]);
             $store->method('getCode')->willReturn($storeId === 1 ? 'default' : 'store' . $storeId);
             $store->method('getBaseCurrencyCode')->willReturnCallback(fn () => $this->baseCurrency);
             $store->method('getFrontendName')->willReturn('Shop Example');
@@ -239,7 +245,9 @@ trait RegistrationFakes
         $storeManager->method('getStore')->willReturnCallback(
             fn ($id) => $stores[(int) $id] ?? throw new NoSuchEntityException(__('No such store.'))
         );
-        $storeManager->method('getWebsite')->willReturnCallback(fn ($id) => $websites[(int) $id]);
+        $storeManager->method('getWebsite')->willReturnCallback(
+            fn ($id) => $websites[(int) $id] ?? throw new NoSuchEntityException(__('No such website.'))
+        );
         $storeManager->method('getDefaultStoreView')->willReturn($stores[1]);
         $storeManager->method('getStores')->willReturn($stores);
         $storeManager->method('getWebsites')->willReturn($websites);

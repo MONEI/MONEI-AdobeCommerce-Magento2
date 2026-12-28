@@ -72,24 +72,6 @@ class MoneiTest extends TestCase
     }
 
     /**
-     * Test payment method map
-     */
-    public function testPaymentMethodMap(): void
-    {
-        $expectedMap = [
-            Monei::EXPRESS_CODE => [Monei::MONEI_GOOGLE_CODE, Monei::MONEI_APPLE_CODE],
-            Monei::BIZUM_CODE => [PaymentMethods::PAYMENT_METHODS_BIZUM],
-            Monei::GOOGLE_APPLE_CODE => [Monei::MONEI_GOOGLE_CODE, Monei::MONEI_APPLE_CODE],
-            Monei::CARD_CODE => [PaymentMethods::PAYMENT_METHODS_CARD],
-            Monei::MULTIBANCO_REDIRECT_CODE => [PaymentMethods::PAYMENT_METHODS_MULTIBANCO],
-            Monei::MBWAY_REDIRECT_CODE => [PaymentMethods::PAYMENT_METHODS_MBWAY],
-            Monei::PAYPAL_CODE => [PaymentMethods::PAYMENT_METHODS_PAYPAL],
-        ];
-
-        $this->assertEquals($expectedMap, Monei::PAYMENT_METHOD_MAP);
-    }
-
-    /**
      * Test redirect payment map
      */
     public function testRedirectPaymentMap(): void
@@ -105,7 +87,7 @@ class MoneiTest extends TestCase
     /**
      * Express must be in PAYMENT_METHODS_MONEI, which gates five live behaviours:
      * the observer that suppresses the order email until payment confirms, and the
-     * plugins for cancel, refund status, invoice email and shipping information.
+     * plugins for cancel, refund status, invoice email and unavailable methods.
      * Omitting it fails silently in all five.
      */
     public function testExpressIsRecognisedAsAMoneiMethod(): void

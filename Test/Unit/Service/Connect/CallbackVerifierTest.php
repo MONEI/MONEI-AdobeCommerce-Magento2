@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Service\Connect;
 
+use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
+
 /**
  * CallbackVerifier: which payment a MONEI callback may process.
  *
@@ -11,6 +13,8 @@ namespace Monei\MoneiPayment\Test\Unit\Service\Connect;
  */
 class CallbackVerifierTest extends VerifierTestCase
 {
+    use PaymentMethodsFakes;
+
     /**
      * The fields the payment processor reads, in a fixed order; a missing one shows as 'missing'.
      */
@@ -308,6 +312,19 @@ class CallbackVerifierTest extends VerifierTestCase
     }
 
     /**
+     * Bug: a wrong API key format counts as a payment with an unknown value: 200, so MONEI never retries and the
+     * order stays open after the merchant corrects the key.
+     */
+    public function testAWrongApiKeyFormatAnswers503(): void
+    {
+        $this->config[self::STORE . 'test_api_key'] = "mk_test_FIRSTHALF\nSECONDHALF";
+
+        $decision = $this->verifier($this->moneiApiClient())->verify(self::body($this->remote), null);
+
+        $this->assertSame([503, null, 'fetch'], [$decision['status'], $decision['payment'], $decision['reason']]);
+    }
+
+    /**
      * Bug: a body that cannot be a callback of this store makes the store call MONEI (a fetch amplifier).
      *
      * @dataProvider bodiesRefusedBeforeAFetch
@@ -401,6 +418,19 @@ class CallbackVerifierTest extends VerifierTestCase
         $this->assertSame([200, 401, 401], [$valid['status'], $forged['status'], $absent['status']]);
         $this->assertSame('SUCCEEDED', $valid['payment']['status']);
         $this->assertSame([], $this->fetches);
+    }
+
+    /**
+     * Bug: the SDK's check of the key format makes the callback answer 500, not 401.
+     */
+    public function testAManualKeyWithAWrongFormatAnswers401(): void
+    {
+        $this->config = [self::STORE . 'mode' => '1', self::STORE . 'test_api_key' => "pk_test_FIRSTHALF\nSECONDHALF"];
+        $body = self::body($this->remote);
+
+        $decision = $this->verifier()->verify($body, self::sign($body, 'v1', 'pk_test_manual'));
+
+        $this->assertSame([401, null, 'signature'], [$decision['status'], $decision['payment'], $decision['reason']]);
     }
 
     /**

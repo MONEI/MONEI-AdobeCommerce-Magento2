@@ -154,6 +154,11 @@ class ConnectButton extends AbstractBlock implements RendererInterface
                     . $this->postScript($this->getUrl('monei/connect/disconnect'), $scopeFields, false)
             );
         }
+        $html .= ' ' . $this->buttonHtml(
+            'monei-refresh-payment-methods-button',
+            (string) __('Refresh payment methods'),
+            $this->postScript($this->getUrl('monei/paymentMethods/refresh'), $scopeFields, false)
+        );
         if ($canConnect && !$allLocked) {
             $html .= $this->collapsedManualKeysHtml(substr((string) $element->getHtmlId(), 0, -strlen('connect')));
         }

@@ -6,17 +6,15 @@ namespace Monei\MoneiPayment\Test\Unit\Service\Connect;
 
 use Magento\Framework\App\Cache\TypeListInterface;
 use Magento\Framework\Stdlib\DateTime\DateTime;
-use Monei\Api\ApplePayDomainApi;
-use Monei\Api\PaymentMethodsApi;
-use Monei\ApiException;
 use Monei\ConnectException;
-use Monei\Model\RegisterApplePayDomainRequest;
-use Monei\MoneiClient;
+use Monei\Internal\GuzzleHttp\Psr7\Response;
+use Monei\Internal\Psr\Http\Message\RequestInterface;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Connect\Broker;
 use Monei\MoneiPayment\Service\Connect\ConnectService;
 use Monei\MoneiPayment\Service\Connect\LockedCredentials;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
 use Monei\MoneiPayment\Test\Unit\Service\Agent\Fake\RegistrationFakes;
 use PHPUnit\Framework\MockObject\MockObject;
 use Magento\Store\Model\Store;
@@ -26,12 +24,13 @@ use PHPUnit\Framework\TestCase;
 /**
  * ConnectService: the single-use state, the test call of each new key, and the switch of one scope's credentials.
  *
- * The AgentRegistration is real (RegistrationFakes); its committed config rows are the rows of ConfigFake.
+ * The AgentRegistration is real (RegistrationFakes); its committed config rows are the rows of ConfigFake. The test
+ * call of a key and the Apple Pay registration are real down to HTTP (PaymentMethodsFakes).
  * Every test names the bug it catches.
  */
 class ConnectServiceTest extends TestCase
 {
-    use ConfigFake;
+    use PaymentMethodsFakes;
     use RegistrationFakes;
 
     private const NOW = 1700000000;
@@ -45,17 +44,14 @@ class ConnectServiceTest extends TestCase
     /** @var array|ConnectException */
     private $exchangeAnswer = [];
 
-    /** @var string[] Keys of the fresh clients, in order */
-    private array $clients = [];
-
-    /** @var array<string, int> */
-    private array $statuses = [];
+    /** @var array<string, Response|\Throwable> What MONEI answers to the test call of a key. Default: a list */
+    private array $answers = [];
 
     /** @var array[] [key, domain] of each Apple Pay registration */
     private array $applePay = [];
 
-    /** @var MoneiApiClient|MockObject */
-    private $apiClient;
+    /** @var MoneiApiClient */
+    private MoneiApiClient $apiClient;
 
     /** @var array[] Store views: [id, website id, secure base URL] (stores 1 and 2 in website 1, 3 in website 2) */
     private array $stores = [[1, 1, 'https://shop.example/']];
@@ -68,34 +64,24 @@ class ConnectServiceTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->apiClient = $this->createMock(MoneiApiClient::class);
-        $this->apiClient->method('createSdkForApiKey')->willReturnCallback(function (string $key) {
-            $this->clients[] = $key;
-            $client = $this->getMockBuilder(MoneiClient::class)->disableOriginalConstructor()->getMock();
-            $client->paymentMethods = $this->createMock(PaymentMethodsApi::class);
-            $client->paymentMethods->method('getAllowed')->willReturnCallback(function () use ($key) {
-                $status = $this->statuses[$key] ?? 200;
-                if ($status !== 200) {
-                    throw new ApiException('refused', $status);
-                }
-                return null;
-            });
-            $client->applePayDomain = $this->createMock(ApplePayDomainApi::class);
-            $client->applePayDomain->method('register')->willReturnCallback(
-                function (RegisterApplePayDomainRequest $request) use ($key) {
-                    $this->applePay[] = [$key, $request->getDomainName()];
-                    if ($key === 'mk_test_new') {
-                        throw new ApiException('domain refused', 400);
-                    }
-                    return null;
-                }
-            );
-            return $client;
-        });
-        $this->apiClient->expects($this->never())->method('getMoneiSdk');
         $this->cacheTypeList = $this->createMock(TypeListInterface::class);
         $this->setUpRegistrationFakes();
+        $this->setUpPaymentMethodsFakes();
         $this->db->rows = &$this->config;
+        $this->apiClient = $this->moneiApiClient();
+        $answer = function (RequestInterface $request) {
+            $key = $request->getHeaderLine('Authorization');
+            if ($request->getUri()->getPath() !== '/v1/apple-pay/domains') {
+                return $this->answers[$key] ?? self::methodList('card');
+            }
+            $this->applePay[] = [$key, json_decode((string) $request->getBody(), true)['domainName'] ?? null];
+
+            return $key === 'mk_test_new'
+                ? new Response(400, [], '{"message":"domain refused"}')
+                : new Response(200, [], '{"success":true}');
+        };
+        // At most one test call for each mode, and three domains.
+        $this->monei->append(...array_fill(0, 5, $answer));
     }
 
     private function service(MemoryFlagStore $flags): ConnectService
@@ -138,7 +124,8 @@ class ConnectServiceTest extends TestCase
             $this->createMock(Logger::class),
             $locked,
             $storeManager,
-            $this->registration()
+            $this->registration(),
+            $this->availablePaymentMethods()
         );
     }
 
@@ -338,30 +325,31 @@ class ConnectServiceTest extends TestCase
     }
 
     /**
-     * Bug: the test call goes out with the stored key or the cached client, so a broken new key replaces a working
-     * one. setUp fails the test on any getMoneiSdk() call.
+     * Bug: the test call goes out with the stored key, so a broken new key replaces a working one.
      */
-    public function testTheTestCallUsesEachNewKeyOnAFreshClient(): void
+    public function testTheTestCallUsesEachNewKey(): void
     {
         $this->exchangeAnswer = ['live' => self::keys('live', 'acc-live'), 'test' => self::keys('test', 'acc-test-new')];
 
         $this->service($this->manualStore())->complete(self::STATE, 'the-code');
 
-        $this->assertSame(['mk_live_new', 'mk_test_new'], $this->clients);
+        $this->assertSame(['mk_live_new', 'mk_test_new'], $this->moneiKeys);
     }
 
     /**
      * Bug: a key the edge refuses, or a key MONEI did not get to check (an outage, a rate limit), replaces working
-     * credentials; or a 400 (a mode with no enabled provider) is taken for a refused key and blocks the connect; or
-     * an outage tells the merchant the new key is bad.
+     * credentials, also when a maintenance page comes with a 200; or a 400 (a mode with no enabled provider) or a
+     * method that the SDK does not know is taken for a refused key and blocks the connect; or an outage tells the
+     * merchant the new key is bad.
      *
      * @dataProvider callAnswers
+     * @param Response|\Throwable $answer
      */
-    public function testTheTestCallAnswerDecidesTheSwitch(int $status, array $expectedTest, array $expectedCodes): void
+    public function testTheTestCallAnswerDecidesTheSwitch($answer, array $expectedTest, array $expectedCodes): void
     {
         $store = $this->manualStore();
         $this->exchangeAnswer = ['test' => self::keys('test', 'acc-test-new')];
-        $this->statuses = ['mk_test_new' => $status];
+        $this->answers = ['mk_test_new' => $answer];
 
         $result = $this->service($store)->complete(self::STATE, 'the-code');
 
@@ -379,12 +367,15 @@ class ConnectServiceTest extends TestCase
         $kept = ['acc-test-old', 'pk_test_old', null];
 
         return [
-            '400 proves the key' => [400, $new, []],
-            '401' => [401, $kept, [['test', 'keyRejected']]],
-            '403' => [403, $kept, [['test', 'keyRejected']]],
-            '429' => [429, $kept, [['test', 'temporarily_unavailable']]],
-            '500' => [500, $kept, [['test', 'temporarily_unavailable']]],
-            'no answer' => [0, $kept, [['test', 'temporarily_unavailable']]],
+            '400 proves the key' => [new Response(400), $new, []],
+            '200 with an unknown method' => [self::methodList('card', 'notAMoneiMethod'), $new, []],
+            '200 with HTML' => [new Response(200, [], '<html>'), $kept, [['test', 'temporarily_unavailable']]],
+            '200 without a list' => [new Response(200, [], '{}'), $kept, [['test', 'temporarily_unavailable']]],
+            '401' => [new Response(401), $kept, [['test', 'keyRejected']]],
+            '403' => [new Response(403), $kept, [['test', 'keyRejected']]],
+            '429' => [new Response(429), $kept, [['test', 'temporarily_unavailable']]],
+            '500' => [new Response(500), $kept, [['test', 'temporarily_unavailable']]],
+            'no answer' => [self::timeout(), $kept, [['test', 'temporarily_unavailable']]],
         ];
     }
 
@@ -395,7 +386,7 @@ class ConnectServiceTest extends TestCase
     {
         $store = $this->manualStore();
         $this->exchangeAnswer = ['live' => self::keys('live', 'acc-live'), 'test' => self::keys('test', 'acc-test-new')];
-        $this->statuses = ['mk_live_new' => 401];
+        $this->answers = ['mk_live_new' => new Response(401)];
 
         $result = $this->service($store)->complete(self::STATE, 'the-code');
 
@@ -478,7 +469,7 @@ class ConnectServiceTest extends TestCase
 
         $this->assertSame($before, $this->credentials());
         $this->assertSame([[null, $code]], self::codes($result));
-        $this->assertSame([], $this->clients);
+        $this->assertSame([], $this->moneiKeys);
     }
 
     /**
@@ -568,10 +559,14 @@ class ConnectServiceTest extends TestCase
     public function testASwitchCleansTheConfigCacheAndResetsTheSdkCache(): void
     {
         $this->cacheTypeList->expects($this->once())->method('cleanType')->with('config');
-        $this->apiClient->expects($this->once())->method('resetSdkInstance')->with(null);
-        $this->exchangeAnswer = ['test' => self::keys('test', 'acc-test-new')];
+        $this->exchangeAnswer = ['live' => self::keys('live', 'acc-live')];
+        $service = $this->service($this->manualStore());
+        $keyInUse = fn () => $this->apiClient->getMoneiSdk(1)->getConfig()->getApiKey('Authorization');
+        $this->assertSame('pk_live_old', $keyInUse());
 
-        $this->service($this->manualStore())->complete(self::STATE, 'the-code');
+        $service->complete(self::STATE, 'the-code');
+
+        $this->assertSame('mk_live_new', $keyInUse());
     }
 
     /**

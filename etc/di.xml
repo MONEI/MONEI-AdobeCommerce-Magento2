@@ -52,10 +52,6 @@
     type="Monei\MoneiPayment\Service\Api\GetPayment"
   />
   <preference
-    for="Monei\MoneiPayment\Api\Service\GetPaymentMethodsInterface"
-    type="Monei\MoneiPayment\Service\Api\GetPaymentMethods"
-  />
-  <preference
     for="Monei\MoneiPayment\Api\Service\CancelPaymentInterface"
     type="Monei\MoneiPayment\Service\Api\CancelPayment"
   />
@@ -138,10 +134,10 @@
     <plugin name="set_order_status_after_refund" type="Monei\MoneiPayment\Plugin\OrderStatusAfterRefund" />
   </type>
 
-  <type name="Magento\Checkout\Model\ShippingInformationManagement">
+  <type name="Magento\Payment\Model\MethodList">
     <plugin
-      name="monei_checkout_shipping_information_management"
-      type="Monei\MoneiPayment\Plugin\CheckoutShippingInformationManagement"
+      name="monei_hide_unavailable_payment_methods"
+      type="Monei\MoneiPayment\Plugin\HideUnavailablePaymentMethods"
     />
   </type>
 
@@ -565,18 +561,6 @@
       <argument name="logger" xsi:type="object">Monei\MoneiPayment\Service\Logger</argument>
       <argument name="exceptionHandler" xsi:type="object">Monei\MoneiPayment\Service\Api\ApiExceptionHandler</argument>
       <argument name="apiClient" xsi:type="object">Monei\MoneiPayment\Service\Api\MoneiApiClient</argument>
-    </arguments>
-  </type>
-
-  <type name="Monei\MoneiPayment\Service\GetPaymentMethods">
-    <arguments>
-      <argument name="logger" xsi:type="object">Monei\MoneiPayment\Service\Logger</argument>
-      <argument name="exceptionHandler" xsi:type="object">Monei\MoneiPayment\Service\Api\ApiExceptionHandler</argument>
-      <argument name="apiClient" xsi:type="object">Monei\MoneiPayment\Service\Api\MoneiApiClient</argument>
-      <argument name="moduleConfig" xsi:type="object">
-        Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface
-      </argument>
-      <argument name="registryAccountId" xsi:type="object">Monei\MoneiPayment\Registry\AccountId</argument>
     </arguments>
   </type>
 

@@ -15,19 +15,18 @@ use Magento\Checkout\Model\ConfigProviderInterface;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Framework\UrlInterface;
 use Magento\Store\Model\StoreManagerInterface;
-use Monei\Model\PaymentMethods;
 use Monei\MoneiPayment\Api\Config\AllMoneiPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Config\MoneiBizumPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Config\MoneiCardPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Config\MoneiGoogleApplePaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Api\Config\MoneiPaypalPaymentModuleConfigInterface;
-use Monei\MoneiPayment\Api\Service\GetPaymentMethodsInterface;
 use Monei\MoneiPayment\Helper\PaymentMethod;
 use Monei\MoneiPayment\Model\Config\Source\Mode;
 use Monei\MoneiPayment\Model\Payment\Monei;
 use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Service\Shared\ApplePayAvailability;
+use Monei\MoneiPayment\Service\Shared\AvailablePaymentMethods;
 use Monei\MoneiPayment\Service\Shared\GooglePayAvailability;
 
 /**
@@ -35,6 +34,18 @@ use Monei\MoneiPayment\Service\Shared\GooglePayAvailability;
  */
 class CheckoutConfigProvider implements ConfigProviderInterface
 {
+    /** The icons that show when the card brands of the MONEI account are not known */
+    private const DEFAULT_CARD_BRANDS = [
+        'visa',
+        'mastercard',
+        'amex',
+        'discover',
+        'diners',
+        'jcb',
+        'unionpay',
+        'maestro',
+    ];
+
     /**
      * URL builder interface for creating URLs.
      *
@@ -113,31 +124,11 @@ class CheckoutConfigProvider implements ConfigProviderInterface
     private PaymentMethod $paymentMethodHelper;
 
     /**
-     * Service to get available payment methods
+     * The payment methods and card brands that are on in MONEI.
      *
-     * @var GetPaymentMethodsInterface
+     * @var AvailablePaymentMethods
      */
-    private GetPaymentMethodsInterface $getPaymentMethods;
-
-    /**
-     * Cached payment methods response
-     *
-     * @var PaymentMethods|null
-     */
-    private ?PaymentMethods $paymentMethodsResponse = null;
-
-    /**
-     * Get cached payment methods response
-     *
-     * @return PaymentMethods
-     */
-    private function getPaymentMethodsResponse(): PaymentMethods
-    {
-        if ($this->paymentMethodsResponse === null) {
-            $this->paymentMethodsResponse = $this->getPaymentMethods->execute();
-        }
-        return $this->paymentMethodsResponse;
-    }
+    private AvailablePaymentMethods $availablePaymentMethods;
 
     /**
      * Constructor.
@@ -153,7 +144,7 @@ class CheckoutConfigProvider implements ConfigProviderInterface
      * @param ApplePayAvailability $applePayAvailability
      * @param StoreManagerInterface $storeManager
      * @param PaymentMethod $paymentMethodHelper
-     * @param GetPaymentMethodsInterface $getPaymentMethods
+     * @param AvailablePaymentMethods $availablePaymentMethods
      */
     public function __construct(
         UrlInterface $urlBuilder,
@@ -167,7 +158,7 @@ class CheckoutConfigProvider implements ConfigProviderInterface
         ApplePayAvailability $applePayAvailability,
         StoreManagerInterface $storeManager,
         PaymentMethod $paymentMethodHelper,
-        GetPaymentMethodsInterface $getPaymentMethods
+        AvailablePaymentMethods $availablePaymentMethods
     ) {
         $this->allMoneiPaymentModuleConfig = $allMoneiPaymentModuleConfig;
         $this->moneiGoogleApplePaymentConfig = $moneiGoogleApplePaymentConfig;
@@ -180,7 +171,7 @@ class CheckoutConfigProvider implements ConfigProviderInterface
         $this->urlBuilder = $urlBuilder;
         $this->storeManager = $storeManager;
         $this->paymentMethodHelper = $paymentMethodHelper;
-        $this->getPaymentMethods = $getPaymentMethods;
+        $this->availablePaymentMethods = $availablePaymentMethods;
     }
 
     /**
@@ -197,11 +188,21 @@ class CheckoutConfigProvider implements ConfigProviderInterface
     public function getConfig(): array
     {
         $storeId = $this->getStoreId();
+        $isAnyPaymentEnabled = $this->allMoneiPaymentModuleConfig->isAnyPaymentEnabled($storeId);
+        $availablePaymentMethods = [];
+        $cardBrands = [];
+        if ($isAnyPaymentEnabled) {
+            $availablePaymentMethods = $this->availablePaymentMethods->execute($storeId);
+            $cardBrands = array_unique(
+                array_map('strtolower', $this->availablePaymentMethods->getCardBrands($storeId))
+            );
+        }
+        $cardBrands = $cardBrands ?: self::DEFAULT_CARD_BRANDS;
 
         $config = [
             'moneiAccountId' => $this->moneiPaymentConfig->getAccountId($storeId),
             'moneiApiKeyIsSet' => '' !== trim($this->moneiPaymentConfig->getApiKey($storeId)),
-            'moneiPaymentIsEnabled' => $this->allMoneiPaymentModuleConfig->isAnyPaymentEnabled($storeId),
+            'moneiPaymentIsEnabled' => $isAnyPaymentEnabled,
             'isMoneiTestMode' => Mode::MODE_TEST === $this->moneiPaymentConfig->getMode($storeId),
             'moneiLanguage' => $this->moneiPaymentConfig->getLanguage($storeId),
             'moneiPaymentMethods' => [
@@ -253,7 +254,7 @@ class CheckoutConfigProvider implements ConfigProviderInterface
                     'jsonStyle' => $this->moneiCardPaymentConfig->getJsonStyle($storeId),
                     'cardInputLayout' => $this->moneiCardPaymentConfig->getCardInputLayout($storeId),
                     'icon' => $this->paymentMethodHelper->getIconFromPaymentType('card'),
-                    'icons' => $this->getCardIcons(),
+                    'icons' => $this->getCardIcons($cardBrands),
                 ],
                 Monei::BIZUM_CODE => [
                     'redirectUrl' => $this->urlBuilder->getUrl('monei/payment/redirect'),
@@ -288,7 +289,7 @@ class CheckoutConfigProvider implements ConfigProviderInterface
                     'googlePayDimensions' => $this->paymentMethodHelper->getPaymentMethodDimensions('google_pay'),
                     'applePayIcon' => $this->paymentMethodHelper->getIconFromPaymentType('apple_pay'),
                     'applePayDimensions' => $this->paymentMethodHelper->getPaymentMethodDimensions('apple_pay'),
-                    'availablePaymentMethods' => $this->getAvailablePaymentMethodsList($storeId),
+                    'availablePaymentMethods' => $availablePaymentMethods,
                 ],
                 Monei::MULTIBANCO_REDIRECT_CODE => [
                     'icon' => $this->paymentMethodHelper->getIconFromPaymentType('multibanco'),
@@ -315,8 +316,8 @@ class CheckoutConfigProvider implements ConfigProviderInterface
             ],
             'vault' => [
                 Monei::CC_VAULT_CODE => [
-                    'icons' => $this->getCardIcons(),
-                    'card_icons' => $this->getCardIconTypeMapping(),
+                    'icons' => $this->getCardIcons($cardBrands),
+                    'card_icons' => $this->getCardIconTypeMapping($cardBrands),
                     'redirectUrl' => $this->urlBuilder->getUrl('monei/payment/redirect'),
                     'cancelOrderUrl' => $this->urlBuilder->getUrl('monei/payment/cancel'),
                     'completeUrl' => $this->urlBuilder->getUrl('monei/payment/complete'),
@@ -348,14 +349,14 @@ class CheckoutConfigProvider implements ConfigProviderInterface
     /**
      * Get mapping between card types and icon codes for the vault
      *
+     * @param string[] $cardBrands
      * @return array
      */
-    private function getCardIconTypeMapping(): array
+    private function getCardIconTypeMapping(array $cardBrands): array
     {
         $mapping = [];
-        $availableBrands = $this->getAvailableCardBrands();
 
-        foreach ($availableBrands as $brand) {
+        foreach ($cardBrands as $brand) {
             // Use lowercase brand as key for consistency
             $mapping[strtolower($brand)] = strtolower($brand);
 
@@ -371,56 +372,18 @@ class CheckoutConfigProvider implements ConfigProviderInterface
     }
 
     /**
-     * Get available card brands from Monei API
-     *
-     * @return array
-     */
-    private function getAvailableCardBrands(): array
-    {
-        try {
-            $paymentMethods = $this->getPaymentMethodsResponse();
-
-            // Access card brands through the metadata.card.brands property
-            $cardBrands = [];
-            $metadata = $paymentMethods->getMetadata();
-
-            if ($metadata && $metadata->getCard() && $metadata->getCard()->getBrands()) {
-                $cardBrands = $metadata->getCard()->getBrands();
-            }
-
-            $availableBrands = [];
-
-            foreach ($cardBrands as $brand) {
-                $availableBrands[] = strtolower($brand);
-            }
-
-            // Ensure we have some defaults if no brands were returned
-            if (empty($availableBrands)) {
-                $availableBrands = ['visa', 'mastercard', 'amex', 'discover', 'diners', 'jcb', 'unionpay', 'maestro'];
-            }
-
-            return array_unique($availableBrands);
-        } catch (\Exception $e) {
-            // Return default brands if API call fails
-            return ['visa', 'mastercard', 'amex', 'discover', 'diners', 'jcb', 'unionpay', 'maestro'];
-        }
-    }
-
-    /**
      * Get card icons for JavaScript configuration.
      *
+     * @param string[] $cardBrands
      * @return array
      */
-    private function getCardIcons(): array
+    private function getCardIcons(array $cardBrands): array
     {
         $paymentMethodDetails = $this->paymentMethodHelper->getPaymentMethodDetails();
         $icons = [];
 
-        // Get available brands from API
-        $availableBrands = $this->getAvailableCardBrands();
-
         // Add card brand icons
-        foreach ($availableBrands as $brand) {
+        foreach ($cardBrands as $brand) {
             if (isset($paymentMethodDetails[$brand])) {
                 $dimensions = $this->paymentMethodHelper->getPaymentMethodDimensions($brand);
                 $icons[$brand] = [
@@ -442,23 +405,5 @@ class CheckoutConfigProvider implements ConfigProviderInterface
         ];
 
         return $icons;
-    }
-
-    /**
-     * Get available payment methods list for frontend usage
-     *
-     * @param int|null $storeId
-     * @return array
-     */
-    private function getAvailablePaymentMethodsList(?int $storeId = null): array
-    {
-        try {
-            $paymentMethods = $this->getPaymentMethodsResponse();
-
-            return $paymentMethods->getPaymentMethods() ?? [];
-        } catch (\Exception $e) {
-            // Return empty array if API call fails
-            return [];
-        }
     }
 }

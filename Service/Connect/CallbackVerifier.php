@@ -442,7 +442,8 @@ class CallbackVerifier
             (new MoneiClient($key, new Configuration()))->verifySignature($body, $signature, $secret);
 
             return true;
-        } catch (ApiException $e) {
+        } catch (ApiException | InvalidArgumentException $e) {
+            // InvalidArgumentException: the SDK checks the format of the key.
             return false;
         }
     }
