@@ -552,6 +552,7 @@ class CreatePaymentTest extends TestCase
             ->willThrowException(new \TypeError('Unexpected value in the answer'));
 
         $this->expectException(OutcomeUnknown::class);
+        $this->expectExceptionMessage('An unexpected error occurred. Please try again or contact customer support.');
 
         $this->_createPaymentService->execute($this->linkedPaymentData());
     }

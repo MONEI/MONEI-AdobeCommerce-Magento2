@@ -29,6 +29,11 @@ class ApiExceptionHandler
     private const ORDER_HELD_PATTERN = '/^The order ".*" (is pending processing|has already been (authorized|paid))$/';
 
     /**
+     * The refusal of a second confirm. MONEI gives it for each final state, so the payment can be paid or failed.
+     */
+    private const ALREADY_PROCESSED = 'Payment already processed';
+
+    /**
      * @var Logger
      */
     private Logger $logger;
@@ -85,6 +90,9 @@ class ApiExceptionHandler
         switch ($statusCode) {
             case 400:
                 $phrase = __('Invalid request: %1', $errorMessage);
+                if ($errorMessage === self::ALREADY_PROCESSED) {
+                    throw new OutcomeUnknown($phrase);
+                }
                 throw preg_match(self::ORDER_HELD_PATTERN, (string) $errorMessage) === 1
                     ? new OrderHeld($phrase)
                     : new LocalizedException($phrase);
@@ -105,7 +113,8 @@ class ApiExceptionHandler
                     __('Resource not found: %1', $errorMessage)
                 );
             case 409:
-                throw new LocalizedException(
+                // The same request is still in progress.
+                throw new OutcomeUnknown(
                     __('Operation conflict: %1', $errorMessage)
                 );
             case 422:

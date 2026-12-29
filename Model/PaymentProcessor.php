@@ -480,7 +480,7 @@ class PaymentProcessor implements PaymentProcessorInterface
         try {
             // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid
             if ($order->getState() === Order::STATE_PROCESSING
-                && !($this->isStoredStatus($order, Status::PENDING) && $order->canInvoice())) {
+                && !($this->isStoredStatusPending($order) && $order->canInvoice())) {
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -747,7 +747,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             // Check if order is already processed
             if ($order->getState() === Order::STATE_PROCESSING) {
                 // Else the capture's SUCCEEDED reads as a PENDING order's payment and invoices it a second time
-                if ($this->isStoredStatus($order, Status::PENDING)) {
+                if ($this->isStoredStatusPending($order)) {
                     $this->updatePaymentInformation($order, $payment);
                     $this->orderRepository->save($order);
                 }
@@ -762,10 +762,7 @@ class PaymentProcessor implements PaymentProcessorInterface
 
             // A cancel after the authorization is the merchant's decision: a reload of the complete page or a repeated
             // callback must not reopen the order.
-            if ($order->getState() === Order::STATE_CANCELED
-                && $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID) === $paymentId
-                && $this->isStoredStatus($order, Status::AUTHORIZED)
-            ) {
+            if ($order->getState() === Order::STATE_CANCELED && $this->hasStoredAuthorization($order, $paymentId)) {
                 $this->logger->info(sprintf(
                     '[Payment] Order %s stays canceled, its payment %s was authorized before the cancel',
                     $incrementId,
@@ -1065,18 +1062,34 @@ class PaymentProcessor implements PaymentProcessorInterface
     }
 
     /**
-     * Check the last MONEI status stored for the order
+     * Check whether the last MONEI status stored for the order is PENDING
      *
      * @param OrderInterface $order
-     * @param string $status
      * @return bool
      */
-    private function isStoredStatus(OrderInterface $order, string $status): bool
+    private function isStoredStatusPending(OrderInterface $order): bool
     {
         $orderPayment = $order->getPayment();
         $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
 
-        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === $status;
+        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === Status::PENDING;
+    }
+
+    /**
+     * Check whether the order had the authorization of this payment before. The stored status does not say it: a void
+     * replaces it.
+     *
+     * @param OrderInterface $order
+     * @param string $paymentId
+     * @return bool
+     */
+    private function hasStoredAuthorization(OrderInterface $order, string $paymentId): bool
+    {
+        $orderPayment = $order->getPayment();
+        $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
+
+        return ($information[PaymentInfoInterface::PAYMENT_ID] ?? null) === $paymentId
+            && !empty($information[PaymentInfoInterface::PAYMENT_IS_AUTHORIZED]);
     }
 
     /**

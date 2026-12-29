@@ -996,6 +996,7 @@ class PaymentProcessorAdditionalTest extends TestCase
     {
         return [
             'authorized before the cancel' => [Status::AUTHORIZED, Status::AUTHORIZED],
+            'authorized, then voided: MONEI repeats the first callback' => [Status::AUTHORIZED, Status::CANCELED],
             'pending: no money is held' => [Status::PENDING, null],
         ];
     }
@@ -1170,7 +1171,7 @@ class PaymentProcessorAdditionalTest extends TestCase
      * @param bool $succeeds
      * @param string|null $savedStateOnInvoiceFailure When set, the invoice fails and a reload reads this order state
      * @param string $status The MONEI status of the payment
-     * @param string|null $storedStatus The status of this payment that the order had before the cancel
+     * @param string|null $storedStatus The stored status, when the order had the authorization of this payment before
      * @return string[] The comments added to the order
      */
     private function processPaymentForCancelledOrder(
@@ -1228,12 +1229,13 @@ class PaymentProcessorAdditionalTest extends TestCase
         $order->method('getAllItems')->willReturn($items);
         $orderPayment = $this->createMock(OrderPaymentInterface::class);
         $orderPayment->method('getAdditionalInformation')->willReturn(
-            $storedStatus === null ? [] : [PaymentInfoInterface::PAYMENT_STATUS => $storedStatus]
+            $storedStatus === null ? [] : [
+                PaymentInfoInterface::PAYMENT_ID => 'pay_1',
+                PaymentInfoInterface::PAYMENT_STATUS => $storedStatus,
+                PaymentInfoInterface::PAYMENT_IS_AUTHORIZED => true,
+            ]
         );
         $order->method('getPayment')->willReturn($orderPayment);
-        $order->method('getData')->willReturnCallback(
-            fn ($key = '') => $key === 'monei_payment_id' && $storedStatus !== null ? 'pay_1' : null
-        );
         $this->canceledOrder = $order;
         $order->method('getState')->willReturnCallback(function () use (&$state) {
             return $state;

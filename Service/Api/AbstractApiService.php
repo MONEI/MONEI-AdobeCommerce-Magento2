@@ -163,7 +163,10 @@ abstract class AbstractApiService
                 'context' => $logContext
             ]);
 
-            $phrase = __('An unexpected error occurred: %1', $e->getMessage());
+            // REST clients see this text, so it must not show the text of a PHP error.
+            $phrase = $e instanceof \Error
+                ? __('An unexpected error occurred. Please try again or contact customer support.')
+                : __('An unexpected error occurred: %1', $e->getMessage());
             // Without a client, for example with a wrong key format, nothing was sent.
             throw $moneiSdk === null ? new LocalizedException($phrase) : new OutcomeUnknown($phrase);
         }

@@ -85,6 +85,8 @@ class ApiExceptionHandlerTest extends TestCase
             'server error' => [500, 'The order "000000040" has already been paid', OutcomeUnknown::class],
             'gateway error' => [520, 'Unknown', OutcomeUnknown::class],
             'timeout or no connection' => [0, 'Operation timed out', OutcomeUnknown::class],
+            'the same request is in progress' => [409, 'Request already in progress', OutcomeUnknown::class],
+            'confirmed before, paid or failed' => [400, 'Payment already processed', OutcomeUnknown::class],
             'request timeout' => [408, 'Request Timeout', OutcomeUnknown::class],
             'created, but the answer is not readable' => [200, 'Invalid value', OutcomeUnknown::class],
             'other client error' => [418, 'Refused', LocalizedException::class],
