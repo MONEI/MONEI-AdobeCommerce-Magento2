@@ -251,7 +251,7 @@
 "Transaction pending processing","Tapahtuma odottaa käsittelyä"
 "Transaction pending authentication","Tapahtuma odottaa todennusta"
 "Transaction pending authorization","Tapahtuma odottaa valtuutusta"
-"Transaction expired","Tapahtuma päättyi"
+"Transaction expired","Tapahtuma on vanhentunut"
 "This payment form is not enabled on this domain","Tämä maksulomake ei ole käytössä tässä verkkotunnuksessa"
 "Unauthorized token","Luvaton tunnus"
 "Invalid payment method","Virheellinen maksutapa"

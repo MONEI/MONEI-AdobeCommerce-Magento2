@@ -274,7 +274,7 @@
 "Transaction confirmation rejected by the merchant","Potwierdzenie transakcji odrzucone przez sprzedawcę"
 "Transaction declined. Please contact your issuing bank","Transakcja odrzucona. Skontaktuj się z bankiem wydającym"
 "Invalid terminal","Nieprawidłowy terminal"
-"The issuer does not support recurring payments with Bizum","Emitent nie obsługuje płatności cyklicznych z Bizum"
+"The issuer does not support recurring payments with Bizum","Bank wydający nie obsługuje płatności cyklicznych z Bizum"
 "Installment plan selection canceled or not accepted","Wybór planu ratalnego anulowany lub nieakceptowany"
 "Installment financing available; awaiting plan selection","Finansowanie ratalne dostępne; oczekiwanie na wybór planu"
 "Awaiting the provider to confirm the transaction outcome","Oczekiwanie na potwierdzenie wyniku transakcji przez dostawcę"

@@ -250,7 +250,7 @@
 "Transaction confirmation rejected by the merchant","Подтверждение транзакции отклонено продавцом"
 "Transaction declined. Please contact your issuing bank","Транзакция отклонена. Обратитесь в банк-эмитент"
 "Invalid terminal","Неверный терминал"
-"The issuer does not support recurring payments with Bizum","Эмитент не поддерживает регулярные платежи с помощью Bizum"
+"The issuer does not support recurring payments with Bizum","Банк-эмитент не поддерживает регулярные платежи с помощью Bizum"
 "Installment plan selection canceled or not accepted","Выбор плана рассрочки отменён или не принят"
 "Installment financing available; awaiting plan selection","Рассрочка доступна; ожидается выбор плана"
 "Awaiting the provider to confirm the transaction outcome","Ожидается подтверждение результата транзакции поставщиком"
