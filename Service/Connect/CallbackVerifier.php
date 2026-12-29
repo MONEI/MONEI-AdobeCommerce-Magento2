@@ -297,7 +297,7 @@ class CallbackVerifier
         try {
             $payment = $this->apiClient->createSdkForApiKey($key)->payments->get($id);
         } catch (InvalidArgumentException $e) {
-            // The SDK's deserialize refuses a value it does not know (a new status). A retry gets the same answer.
+            // The SDK refuses a value in the answer. A retry gets the same answer.
             return self::refused(200, 'unknown value: ' . $e->getMessage());
         } catch (Throwable $e) {
             return self::refused(503, 'fetch');

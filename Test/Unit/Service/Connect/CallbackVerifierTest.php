@@ -93,8 +93,7 @@ class CallbackVerifierTest extends VerifierTestCase
 
     /**
      * Bug: a forged body or a fetched payment that does not belong to the order changes it. Each answers 200, so
-     * MONEI does not retry. A status the SDK does not know throws inside payments->get(): a 503 there makes MONEI
-     * retry an answer that never changes. The mode is the one set at the order's store.
+     * MONEI does not retry: a 503 makes it retry an answer that never changes. The mode is the one set at the order's store.
      *
      * @dataProvider paymentsThatChangeNothing
      */

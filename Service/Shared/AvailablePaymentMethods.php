@@ -338,8 +338,6 @@ class AvailablePaymentMethods
     /**
      * Classify an HTTP answer of MONEI
      *
-     * Reads the JSON and not the SDK model, which refuses the whole list for one method that the SDK does not know.
-     *
      * @param int $status
      * @param string $body
      * @return array{result: string, methods: string[], countries: array<string, string[]>, brands: string[]}
