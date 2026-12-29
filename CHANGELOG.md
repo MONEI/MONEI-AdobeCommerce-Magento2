@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>2.9.4 (2026-12-29)</small>
+
+* fix: keep an order on hold when its payment succeeds or is reported again (#125) ([0b3442b](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/0b3442b)), closes [#125](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/125)
+
 ## <small>2.9.3 (2026-12-29)</small>
 
 * fix: read the payment details on the admin order page with the API key of the order's store (#124) ([0fe900f](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/0fe900f)), closes [#124](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/124)
