@@ -341,3 +341,4 @@
 "Transaction declined during ClickToPay payment process","Tehing lükati tagasi ClickToPay makseprotsessi käigus"
 "Incorrect ClickToPay configuration","Vale ClickToPay konfiguratsioon"
 "Transaction declined during Cofidis payment process","Tehing lükati tagasi Cofidise makseprotsessi käigus"
+"MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.","MONEI ei andnud selget vastust. Tagasimakse võib juba olemas olla. Kontrollige makset MONEI-s enne uuesti proovimist."

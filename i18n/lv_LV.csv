@@ -341,3 +341,4 @@
 "Transaction declined during ClickToPay payment process","Darījums noraidīts ClickToPay apmaksas procesa laikā"
 "Incorrect ClickToPay configuration","Nepareiza ClickToPay konfigurācija"
 "Transaction declined during Cofidis payment process","Darījums noraidīts Cofidis maksājumu procesa laikā"
+"MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.","MONEI nesniedza skaidru atbildi. Atmaksa, iespējams, jau pastāv. Pirms mēģināt vēlreiz, pārbaudiet maksājumu MONEI."

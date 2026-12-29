@@ -349,3 +349,4 @@ Description,Description
 "This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation."
 "We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation."
 "Order restored: MONEI has a payment for it (%1) after the order was cancelled.","Order restored: MONEI has a payment for it (%1) after the order was cancelled."
+"MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.","MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again."

@@ -341,3 +341,4 @@
 "Transaction declined during ClickToPay payment process","Transactie geweigerd tijdens het ClickToPay-betaalproces"
 "Incorrect ClickToPay configuration","Onjuiste ClickToPay-configuratie"
 "Transaction declined during Cofidis payment process","Transactie geweigerd tijdens het Cofidis-betaalproces"
+"MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.","MONEI gaf geen duidelijk antwoord. De terugbetaling bestaat mogelijk al. Controleer de betaling in MONEI voordat u het opnieuw probeert."
