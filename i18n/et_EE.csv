@@ -247,3 +247,4 @@
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Sellel tellimusel on juba makse, seega uut makset ei alustatud. Võtke meiega ühendust, kui te ei saa kinnitust."
 "This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Sellel tellimusel on juba makse, seega seda ei tühistatud. Võtke meiega ühendust, kui te ei saa kinnitust."
 "We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Me ei saanud teie makset kinnitada. Ärge makske uuesti. Võtke meiega ühendust, kui te ei saa kinnitust."
+"There was a problem processing your payment. Please try again.","Teie makse töötlemisel ilmnes probleem. Palun proovige uuesti."

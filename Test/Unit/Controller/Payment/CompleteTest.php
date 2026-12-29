@@ -367,6 +367,8 @@ class CompleteTest extends TestCase
         return [
             'failed' => [['status' => 'FAILED'], '100000123', true, true, 'checkout/cart',
                 'There was a problem processing your payment. Your cart has been restored so you can try again.'],
+            'failed, with a reason' => [['status' => 'FAILED', 'statusCode' => 'E201'], '100000123', true, true,
+                'checkout/cart', 'Payment error: Transaction declined by the card-issuing bank'],
             'expired' => [['status' => 'EXPIRED'], '100000123', true, true, 'checkout/cart',
                 'Your payment expired. Your cart has been restored so you can try again.'],
             'canceled' => [['status' => 'CANCELED'], '100000123', true, true, 'checkout/cart',

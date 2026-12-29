@@ -272,3 +272,4 @@
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Cette commande a déjà un paiement, aucun nouveau paiement n'a donc été lancé. Contactez-nous si vous ne recevez pas de confirmation."
 "This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Cette commande a déjà un paiement, elle n'a donc pas été annulée. Contactez-nous si vous ne recevez pas de confirmation."
 "We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Nous n'avons pas pu confirmer votre paiement. Ne payez pas une nouvelle fois. Contactez-nous si vous ne recevez pas de confirmation."
+"There was a problem processing your payment. Please try again.","Un problème est survenu lors du traitement de votre paiement. Veuillez réessayer."

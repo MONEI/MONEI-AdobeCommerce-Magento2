@@ -266,3 +266,4 @@
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Aquesta comanda ja té un pagament, per això no se n'ha iniciat cap de nou. Contacteu amb nosaltres si no rebeu una confirmació."
 "This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Aquesta comanda ja té un pagament, per això no s'ha cancel·lat. Contacteu amb nosaltres si no rebeu una confirmació."
 "We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","No hem pogut confirmar el vostre pagament. No torneu a pagar. Contacteu amb nosaltres si no rebeu una confirmació."
+"There was a problem processing your payment. Please try again.","Hi ha hagut un problema en processar el vostre pagament. Torneu-ho a provar."

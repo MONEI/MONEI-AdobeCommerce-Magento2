@@ -352,32 +352,19 @@ class RedirectTest extends TestCase
     }
 
     /**
-     * Test execute method without redirect URL
-     *
-     * @return void
+     * Bug: the complete page gets no payment ID, so it cancels the order of a created payment.
      */
-    public function testExecuteWithoutRedirectUrl(): void
+    public function testAPaymentWithoutARedirectAddressGoesToTheCompletePage(): void
     {
-        // Payment method configuration
-        $this->_paymentMethodMock->method('getCode')->willReturn('monei');
-
-        // Payment method mapper
-        $this->_paymentMethodCodeMapperMock->method('execute')->willReturn(['card']);
-
-        // Configure Monei payment mock with no next action
         $this->_moneiPaymentMock->method('getNextAction')->willReturn(null);
-
-        // Create payment action returns Monei payment
+        $this->_moneiPaymentMock->method('getId')->willReturn('pay_1');
         $this->_createPaymentMock->method('execute')->willReturn($this->_moneiPaymentMock);
+        $this->_resultRedirectMock->expects($this->once())
+            ->method('setPath')->with('monei/payment/complete', ['id' => 'pay_1'])->willReturnSelf();
 
-        // Configure result redirect
-        $this->_resultRedirectMock->method('setPath')->willReturnSelf();
+        $this->_controller->execute();
 
-        // Execute the controller
-        $result = $this->_controller->execute();
-
-        // Assert redirect is returned
-        $this->assertSame($this->_resultRedirectMock, $result);
+        $this->assertSame([], $this->savedStates);
     }
 
     /**

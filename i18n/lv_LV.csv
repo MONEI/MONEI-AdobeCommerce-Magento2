@@ -247,3 +247,4 @@
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Šim pasūtījumam jau ir maksājums, tāpēc jauns maksājums netika sākts. Sazinieties ar mums, ja nesaņemat apstiprinājumu."
 "This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Šim pasūtījumam jau ir maksājums, tāpēc tas netika atcelts. Sazinieties ar mums, ja nesaņemat apstiprinājumu."
 "We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Mēs nevarējām apstiprināt jūsu maksājumu. Nemaksājiet vēlreiz. Sazinieties ar mums, ja nesaņemat apstiprinājumu."
+"There was a problem processing your payment. Please try again.","Apstrādājot jūsu maksājumu, radās problēma. Lūdzu, mēģiniet vēlreiz."
