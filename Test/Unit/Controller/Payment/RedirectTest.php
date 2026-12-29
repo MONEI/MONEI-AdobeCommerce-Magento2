@@ -18,10 +18,12 @@ namespace Monei\MoneiPayment\Test\Unit\Controller\Payment;
 use Magento\Checkout\Model\Session;
 use Magento\Framework\Controller\Result\Redirect as MagentoRedirect;
 use Magento\Framework\Exception\LocalizedException;
+use Magento\Framework\Message\ManagerInterface;
 use Magento\Payment\Model\MethodInterface;
 use Magento\Quote\Model\Quote;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\OrderPaymentRepositoryInterface;
+use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Sales\Model\Order\Address;
 use Magento\Sales\Model\Order\Payment;
 use Magento\Sales\Model\Order;
@@ -29,9 +31,12 @@ use Magento\Store\Api\Data\StoreInterface;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\Model\Payment as MoneiPayment;
 use Monei\Model\PaymentNextAction;
+use Monei\MoneiPayment\Api\LockManagerInterface;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Controller\Payment\Redirect as RedirectController;
+use Monei\MoneiPayment\Service\Api\OrderHeld;
+use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Service\Shared\PaymentMethodCodeMapper;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -141,6 +146,26 @@ class RedirectTest extends TestCase
     private $storedPayment;
 
     /**
+     * @var int|null
+     */
+    private $orderEntityId = 123;
+
+    /**
+     * @var OrderRepositoryInterface|MockObject
+     */
+    private $orderRepository;
+
+    /**
+     * @var ManagerInterface|MockObject
+     */
+    private $messageManager;
+
+    /**
+     * @var LockManagerInterface|MockObject
+     */
+    private $lockManager;
+
+    /**
      * Set up test environment
      *
      * @return void
@@ -174,7 +199,7 @@ class RedirectTest extends TestCase
         // Configure order mock
         $this->_orderMock->method('getPayment')->willReturn($this->_paymentMock);
         $this->_orderMock->method('getId')->willReturn(123);
-        $this->_orderMock->method('getEntityId')->willReturn(123);
+        $this->_orderMock->method('getEntityId')->willReturnCallback(fn () => $this->orderEntityId);
         $this->_orderMock->method('getIncrementId')->willReturn('100000123');
         // A string, as Magento returns it, at a total that a truncating cast sends one cent short.
         $this->_orderMock->method('getBaseGrandTotal')->willReturn('19.99');
@@ -196,6 +221,10 @@ class RedirectTest extends TestCase
         $this->_paymentMock->method('getMethodInstance')->willReturn($this->_paymentMethodMock);
         $this->_paymentMock->method('getEntityId')->willReturn(456);
 
+        $this->orderRepository = $this->createMock(OrderRepositoryInterface::class);
+        $this->messageManager = $this->createMock(ManagerInterface::class);
+        $this->lockManager = $this->createMock(LockManagerInterface::class);
+
         $this->_controller = new RedirectController(
             $this->_checkoutSessionMock,
             $this->_createPaymentMock,
@@ -203,7 +232,11 @@ class RedirectTest extends TestCase
             $this->_paymentMethodCodeMapperMock,
             $this->_customerServiceMock,
             $storeManagerMock,
-            $this->orderPaymentRepository
+            $this->orderPaymentRepository,
+            $this->orderRepository,
+            $this->messageManager,
+            $this->createMock(Logger::class),
+            $this->lockManager
         );
     }
 
@@ -388,29 +421,109 @@ class RedirectTest extends TestCase
     }
 
     /**
-     * Test execute method with exception
+     * Bug: a refused payment left the buyer on an error 500 with an empty cart and an open order that kept the stock.
+     */
+    public function testAFailedCreateCancelsTheOrderAndGivesTheCartBack(): void
+    {
+        $this->_createPaymentMock->method('execute')->willThrowException(
+            new LocalizedException(__('Authentication error: Please check your MONEI API credentials'))
+        );
+        $stored = $this->storedOrder(Order::STATE_NEW);
+        $stored->expects($this->once())->method('cancel')->willReturnSelf();
+        $this->orderRepository->expects($this->once())->method('save')->with($stored);
+        $this->_checkoutSessionMock->expects($this->once())->method('restoreQuote');
+        $this->messageManager->expects($this->once())->method('addErrorMessage')->with($this->callback(
+            fn ($message) => (string) $message
+                === 'There was a problem processing your payment. Your cart has been restored so you can try again.'
+        ));
+        $this->expectRedirectTo('checkout/cart');
+
+        $this->_controller->execute();
+    }
+
+    /**
+     * Bug: with the cart back, a buyer whose order is paid pays a second time.
      *
+     * @dataProvider paidOrderProvider
+     */
+    public function testAnOrderWithAPaymentIsNotCanceledAndKeepsTheCartClosed(
+        LocalizedException $failure,
+        string $storedState
+    ): void {
+        $this->_createPaymentMock->method('execute')->willThrowException($failure);
+        $stored = $this->storedOrder($storedState);
+        $stored->expects($this->never())->method('cancel');
+        $this->orderRepository->expects($this->never())->method('save');
+        $this->_checkoutSessionMock->expects($this->never())->method('restoreQuote');
+        $this->messageManager->expects($this->once())->method('addNoticeMessage');
+        $this->expectRedirectTo('checkout/onepage/success');
+
+        $this->_controller->execute();
+    }
+
+    /**
+     * @return array
+     */
+    public static function paidOrderProvider(): array
+    {
+        return [
+            'MONEI holds a payment, its callback is not here yet' => [new OrderHeld(__('held')), Order::STATE_NEW],
+            'MONEI does not answer, a callback settled the order' =>
+                [new LocalizedException(__('unavailable')), Order::STATE_PROCESSING],
+        ];
+    }
+
+    /**
+     * Bug: a cancel while a callback settles the order overwrites the paid order, and the buyer pays again.
+     */
+    public function testWithoutTheOrderLockTheOrderAndTheCartStayUnchanged(): void
+    {
+        $this->_createPaymentMock->method('execute')->willThrowException(new LocalizedException(__('unavailable')));
+        $this->lockManager->method('executeWithOrderLock')->with('100000123')
+            ->willThrowException(new LocalizedException(__('locked')));
+        $this->orderRepository->expects($this->never())->method('save');
+        $this->_checkoutSessionMock->expects($this->never())->method('restoreQuote');
+        $this->messageManager->expects($this->once())->method('addErrorMessage');
+        $this->expectRedirectTo('checkout/cart');
+
+        $this->_controller->execute();
+    }
+
+    /**
+     * Bug: a reload after the cart was given back, or an expired session, has no order and answered error 500.
+     */
+    public function testWithoutAnOrderTheBuyerGoesToTheCart(): void
+    {
+        $this->orderEntityId = null;
+        $this->_createPaymentMock->expects($this->never())->method('execute');
+        $this->expectRedirectTo('checkout/cart');
+
+        $this->_controller->execute();
+    }
+
+    /**
+     * The order as the database holds it after the create call
+     *
+     * @param string $state
+     * @return Order|MockObject
+     */
+    private function storedOrder(string $state)
+    {
+        $order = $this->createMock(Order::class);
+        $order->method('getState')->willReturn($state);
+        $this->orderRepository->method('get')->with(123)->willReturn($order);
+        $this->lockManager->method('executeWithOrderLock')->with('100000123')
+            ->willReturnCallback(fn (string $incrementId, callable $callback) => $callback());
+
+        return $order;
+    }
+
+    /**
+     * @param string $path
      * @return void
      */
-    public function testExecuteWithException(): void
+    private function expectRedirectTo(string $path): void
     {
-        // Payment method configuration
-        $this->_paymentMethodMock->method('getCode')->willReturn('monei');
-
-        // Payment method mapper
-        $this->_paymentMethodCodeMapperMock->method('execute')->willReturn(['card']);
-
-        // Create payment action throws exception
-        $this
-            ->_createPaymentMock
-            ->method('execute')
-            ->willThrowException(new LocalizedException(__('Payment error')));
-
-        // Expect the exception to be thrown
-        $this->expectException(LocalizedException::class);
-        $this->expectExceptionMessage('Payment error');
-
-        // Execute the controller
-        $this->_controller->execute();
+        $this->_resultRedirectMock->expects($this->once())->method('setPath')->with($path)->willReturnSelf();
     }
 }

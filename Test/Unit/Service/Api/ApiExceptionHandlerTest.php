@@ -18,6 +18,7 @@ namespace Monei\MoneiPayment\Test\Unit\Service\Api;
 use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
+use Monei\MoneiPayment\Service\Api\OrderHeld;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\ApiException;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -48,6 +49,40 @@ class ApiExceptionHandlerTest extends TestCase
     {
         $this->loggerMock = $this->createMock(Logger::class);
         $this->exceptionHandler = new ApiExceptionHandler($this->loggerMock);
+    }
+
+    /**
+     * Bug: the redirect page cannot tell "a payment holds this order" from other refusals, gives the cart back, and
+     * the buyer pays a second time.
+     *
+     * @dataProvider orderRefusalProvider
+     * @param int $statusCode
+     * @param string $message
+     * @param string $expectedClass
+     */
+    public function testOnlyARefusalForAHeldOrderIsOrderHeld(int $statusCode, string $message, string $expectedClass): void
+    {
+        $body = json_encode(['statusCode' => $statusCode, 'message' => $message]);
+
+        try {
+            $this->exceptionHandler->handle($this->createApiException($statusCode, 'Refused', $body), 'createPayment');
+        } catch (LocalizedException $e) {
+            $this->assertSame($expectedClass, get_class($e));
+        }
+    }
+
+    /**
+     * @return array
+     */
+    public static function orderRefusalProvider(): array
+    {
+        return [
+            'in progress' => [400, 'The order "000000040" is pending processing', OrderHeld::class],
+            'authorized' => [400, 'The order "000000040" has already been authorized', OrderHeld::class],
+            'paid' => [400, 'The order "000000040" has already been paid', OrderHeld::class],
+            'other refusal of an order' => [400, 'The order "000000040" is not valid', LocalizedException::class],
+            'other status' => [500, 'The order "000000040" has already been paid', LocalizedException::class],
+        ];
     }
 
     /**
