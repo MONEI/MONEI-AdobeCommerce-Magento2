@@ -1,5 +1,14 @@
 # Changelog
 
+## <small>2.9.1 (2026-12-29)</small>
+
+* fix: give the cart back on the complete page only for the canceled order of the payment (#118) ([5184b14](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/5184b14)), closes [#118](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/118)
+* fix: keep an order that a payment holds, and capture an authorization that arrives after a cancel (#117) ([e800e73](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/e800e73)), closes [#117](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/117)
+* fix: no error 500 when MONEI refuses a redirect payment (#116) ([21a2534](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/21a2534)), closes [#116](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/116)
+* fix: show the texts of all status codes in MONEI's public docs (#119) ([214e04b](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/214e04b)), closes [#119](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/119)
+* fix: translate the texts of all status codes (#121) ([938a260](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/938a260)), closes [#121](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/121)
+* fix(deps): require monei-php-sdk 2.21.4, which reads answers with new values (#120) ([926afac](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/926afac)), closes [#120](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/120)
+
 ## 2.9.0 (2026-12-29)
 
 * feat: store the MONEI payment methods list and check the API key format (#115) ([9097865](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/9097865)), closes [#115](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/115)
