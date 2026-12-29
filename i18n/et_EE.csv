@@ -244,3 +244,6 @@
 "Log Level","Logimise Tase"
 "Select the logging level for debug purposes. Higher levels include all lower levels.","Valige logimise tase silumise eesmärgil. Kõrgemad tasemed sisaldavad kõiki madalamaid tasemeid."
 "Custom json style for the PayPal component. Must be valid JSON format. View more info <a href=""https://docs.monei.com/docs/monei-js/reference/#paypal-options"" target=""_blank"" rel=""noopener noreferrer"">here</a>","Kohandatud json stiil PayPal komponendile. Peab olema kehtiv JSON formaat. Vaata rohkem infot <a href=""https://docs.monei.com/docs/monei-js/reference/#paypal-options"" target=""_blank"" rel=""noopener noreferrer"">siin</a>"
+"This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Sellel tellimusel on juba makse, seega uut makset ei alustatud. Võtke meiega ühendust, kui te ei saa kinnitust."
+"This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Sellel tellimusel on juba makse, seega seda ei tühistatud. Võtke meiega ühendust, kui te ei saa kinnitust."
+"We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Me ei saanud teie makset kinnitada. Ärge makske uuesti. Võtke meiega ühendust, kui te ei saa kinnitust."

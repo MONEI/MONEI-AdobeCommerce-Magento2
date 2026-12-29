@@ -244,3 +244,6 @@
 "Log Level","Loggnivå"
 "Select the logging level for debug purposes. Higher levels include all lower levels.","Velg loggnivå for feilsøkingsformål. Høyere nivåer inkluderer alle lavere nivåer."
 "Custom json style for the PayPal component. Must be valid JSON format. View more info <a href=""https://docs.monei.com/docs/monei-js/reference/#paypal-options"" target=""_blank"" rel=""noopener noreferrer"">here</a>","Tilpasset json-stil for PayPal-komponenten. Må være gyldig JSON-format. Se mer informasjon <a href=""https://docs.monei.com/docs/monei-js/reference/#paypal-options"" target=""_blank"" rel=""noopener noreferrer"">her</a>"
+"This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Denne bestillingen har allerede en betaling, så ingen ny betaling ble startet. Kontakt oss hvis du ikke får en bekreftelse."
+"This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Denne bestillingen har allerede en betaling, så den ble ikke kansellert. Kontakt oss hvis du ikke får en bekreftelse."
+"We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Vi kunne ikke bekrefte betalingen din. Ikke betal på nytt. Kontakt oss hvis du ikke får en bekreftelse."

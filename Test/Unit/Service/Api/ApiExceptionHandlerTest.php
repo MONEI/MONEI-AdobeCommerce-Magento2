@@ -19,6 +19,7 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Phrase;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\OrderHeld;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\ApiException;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -52,15 +53,15 @@ class ApiExceptionHandlerTest extends TestCase
     }
 
     /**
-     * Bug: the redirect page cannot tell "a payment holds this order" from other refusals, gives the cart back, and
-     * the buyer pays a second time.
+     * Bug: the checkout cannot tell "a payment holds this order" or "no clear answer" from a refusal, gives the cart
+     * back, and the buyer pays a second time.
      *
      * @dataProvider orderRefusalProvider
      * @param int $statusCode
      * @param string $message
      * @param string $expectedClass
      */
-    public function testOnlyARefusalForAHeldOrderIsOrderHeld(int $statusCode, string $message, string $expectedClass): void
+    public function testTheErrorNamesWhetherAPaymentCanExist(int $statusCode, string $message, string $expectedClass): void
     {
         $body = json_encode(['statusCode' => $statusCode, 'message' => $message]);
 
@@ -81,7 +82,14 @@ class ApiExceptionHandlerTest extends TestCase
             'authorized' => [400, 'The order "000000040" has already been authorized', OrderHeld::class],
             'paid' => [400, 'The order "000000040" has already been paid', OrderHeld::class],
             'other refusal of an order' => [400, 'The order "000000040" is not valid', LocalizedException::class],
-            'other status' => [500, 'The order "000000040" has already been paid', LocalizedException::class],
+            'server error' => [500, 'The order "000000040" has already been paid', OutcomeUnknown::class],
+            'gateway error' => [520, 'Unknown', OutcomeUnknown::class],
+            'timeout or no connection' => [0, 'Operation timed out', OutcomeUnknown::class],
+            'the same request is in progress' => [409, 'Request already in progress', OutcomeUnknown::class],
+            'confirmed before, paid or failed' => [400, 'Payment already processed', OutcomeUnknown::class],
+            'request timeout' => [408, 'Request Timeout', OutcomeUnknown::class],
+            'created, but the answer is not readable' => [200, 'Invalid value', OutcomeUnknown::class],
+            'other client error' => [418, 'Refused', LocalizedException::class],
         ];
     }
 

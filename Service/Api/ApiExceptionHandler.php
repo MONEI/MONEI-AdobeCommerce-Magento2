@@ -29,6 +29,11 @@ class ApiExceptionHandler
     private const ORDER_HELD_PATTERN = '/^The order ".*" (is pending processing|has already been (authorized|paid))$/';
 
     /**
+     * The refusal of a second confirm. MONEI gives it for each final state, so the payment can be paid or failed.
+     */
+    private const ALREADY_PROCESSED = 'Payment already processed';
+
+    /**
      * @var Logger
      */
     private Logger $logger;
@@ -49,6 +54,7 @@ class ApiExceptionHandler
      * @param array $context Additional context for logging
      * @return never Always throws an exception
      * @throws OrderHeld
+     * @throws OutcomeUnknown
      * @throws LocalizedException
      */
     public function handle(ApiException $e, string $operation, array $context = []): never
@@ -84,6 +90,9 @@ class ApiExceptionHandler
         switch ($statusCode) {
             case 400:
                 $phrase = __('Invalid request: %1', $errorMessage);
+                if ($errorMessage === self::ALREADY_PROCESSED) {
+                    throw new OutcomeUnknown($phrase);
+                }
                 throw preg_match(self::ORDER_HELD_PATTERN, (string) $errorMessage) === 1
                     ? new OrderHeld($phrase)
                     : new LocalizedException($phrase);
@@ -104,7 +113,8 @@ class ApiExceptionHandler
                     __('Resource not found: %1', $errorMessage)
                 );
             case 409:
-                throw new LocalizedException(
+                // The same request is still in progress.
+                throw new OutcomeUnknown(
                     __('Operation conflict: %1', $errorMessage)
                 );
             case 422:
@@ -119,13 +129,14 @@ class ApiExceptionHandler
             case 502:
             case 503:
             case 504:
-                throw new LocalizedException(
+                throw new OutcomeUnknown(
                     __('MONEI payment service is currently unavailable. Please try again later.')
                 );
             default:
-                throw new LocalizedException(
-                    __($errorMessage)
-                );
+                // Code 0 is a transport error, 408 a timeout, and 200 an answer that the SDK cannot read.
+                throw $statusCode > 400 && $statusCode < 500 && $statusCode !== 408
+                    ? new LocalizedException(__($errorMessage))
+                    : new OutcomeUnknown(__($errorMessage));
         }
     }
 }

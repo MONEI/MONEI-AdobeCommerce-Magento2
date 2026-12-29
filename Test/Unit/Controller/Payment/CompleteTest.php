@@ -20,6 +20,7 @@ use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\App\Response\Http;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Controller\Result\RedirectFactory;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Message\ManagerInterface;
 use Magento\Framework\TestFramework\Unit\Helper\ObjectManager;
 use Magento\Framework\Phrase;
@@ -35,7 +36,6 @@ use Monei\MoneiPayment\Model\Api\MoneiApiClient;
 use Monei\MoneiPayment\Model\Data\PaymentDTO;
 use Monei\MoneiPayment\Model\Data\PaymentDTOFactory;
 use Monei\MoneiPayment\Service\Logger;
-use Monei\ApiException;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -467,40 +467,47 @@ class CompleteTest extends TestCase
     }
 
     /**
-     * Test with API exception
+     * Bug: the shop cannot read the payment or fails while it handles it, and a buyer who is charged already gets the
+     * cart back and pays a second time.
+     *
+     * @dataProvider unknownResultProvider
      */
-    public function testExecuteWithApiException(): void
+    public function testAnUnknownResultKeepsTheCartClosed(string $failing): void
     {
-        // Request parameters
-        $params = [
-            'id' => 'pay_123456',
-            'orderId' => '100000123'
-        ];
-        $this->_requestMock->method('getParams')->willReturn($params);
+        $failure = new LocalizedException(__('unavailable'));
+        $failing === 'request'
+            ? $this->_requestMock->method('getParams')->willThrowException($failure)
+            : $this->_requestMock->method('getParams')->willReturn(['id' => 'pay_123456']);
+        $failing === 'read'
+            ? $this->_getPaymentServiceMock->method('execute')->willThrowException($failure)
+            : $this->_getPaymentServiceMock->method('execute')->willReturn($this->_moneiPaymentMock);
+        $this->_paymentDtoMock->method('getId')->willReturn('pay_123456');
+        $this->_paymentDtoMock->method('getOrderId')->willReturn('100000123');
+        $this->_paymentDtoMock->method('getRawData')->willReturn([]);
+        $this->_paymentDtoFactoryMock->method('createFromPaymentObject')->willReturn($this->_paymentDtoMock);
+        $this->_paymentProcessorMock->method('process')->willThrowException($failure);
 
-        // Mock order from session
-        $this->_orderMock->method('getIncrementId')->willReturn('100000123');
-        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->_orderMock);
-
-        // GetPayment service throws exception
-        $this
-            ->_getPaymentServiceMock
-            ->method('execute')
-            ->with('pay_123456')
-            ->willThrowException(new ApiException('API Error'));
-
-        // Redirect to cart
-        $this
-            ->_redirectMock
-            ->method('setPath')
-            ->with('checkout/cart')
+        $this->_checkoutSessionMock->expects($this->never())->method('restoreQuote');
+        $this->_messageManagerMock->expects($this->never())->method('addErrorMessage');
+        $this->_messageManagerMock->expects($this->once())->method('addNoticeMessage')->with(
+            'We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.'
+        );
+        $this->_redirectMock->expects($this->once())->method('setPath')->with('checkout/onepage/success')
             ->willReturnSelf();
 
-        // Execute the controller
-        $result = $this->_completeController->execute();
+        $this->assertSame($this->_redirectMock, $this->_completeController->execute());
+    }
 
-        // Assert redirect
-        $this->assertSame($this->_redirectMock, $result);
+    /**
+     * @return array
+     */
+    public static function unknownResultProvider(): array
+    {
+        return [
+            'MONEI does not give the payment' => ['read'],
+            'the payment is read, its processing fails' => ['processing'],
+            'the request fails before the read' => ['request'],
+        ];
     }
 
     /**
@@ -567,55 +574,6 @@ class CompleteTest extends TestCase
         $result = $this->_completeController->execute();
 
         // Assert redirect
-        $this->assertSame($this->_redirectMock, $result);
-    }
-
-    /**
-     * Test execute with general exception
-     */
-    public function testExecuteWithGeneralException(): void
-    {
-        // Mock request to throw exception during getParams
-        $this
-            ->_requestMock
-            ->method('getParams')
-            ->willThrowException(new \Exception('Unexpected error'));
-
-        // Expect logging of error
-        $this
-            ->_loggerMock
-            ->expects($this->once())
-            ->method('error')
-            ->with('[Complete] Unhandled exception', $this->anything());
-
-        // Setup redirect
-        $this
-            ->_redirectMock
-            ->method('setHeader')
-            ->willReturnSelf();
-
-        // Message should indicate general error
-        $this
-            ->_messageManagerMock
-            ->expects($this->once())
-            ->method('addErrorMessage');
-
-        // Should restore quote
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->once())
-            ->method('restoreQuote');
-
-        // Should redirect to cart
-        $this
-            ->_redirectMock
-            ->expects($this->once())
-            ->method('setPath')
-            ->with('checkout/cart')
-            ->willReturnSelf();
-
-        // Execute and check result
-        $result = $this->_completeController->execute();
         $this->assertSame($this->_redirectMock, $result);
     }
 

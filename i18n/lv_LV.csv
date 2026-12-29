@@ -244,3 +244,6 @@
 "Log Level","Žurnalēšanas Līmenis"
 "Select the logging level for debug purposes. Higher levels include all lower levels.","Izvēlieties žurnalēšanas līmeni atkļūdošanas nolūkiem. Augstākie līmeņi ietver visus zemākos līmeņus."
 "Custom json style for the PayPal component. Must be valid JSON format. View more info <a href=""https://docs.monei.com/docs/monei-js/reference/#paypal-options"" target=""_blank"" rel=""noopener noreferrer"">here</a>","Pielāgots json stils PayPal komponentam. Jābūt derīgam JSON formātam. Skatiet vairāk informācijas <a href=""https://docs.monei.com/docs/monei-js/reference/#paypal-options"" target=""_blank"" rel=""noopener noreferrer"">šeit</a>"
+"This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Šim pasūtījumam jau ir maksājums, tāpēc jauns maksājums netika sākts. Sazinieties ar mums, ja nesaņemat apstiprinājumu."
+"This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Šim pasūtījumam jau ir maksājums, tāpēc tas netika atcelts. Sazinieties ar mums, ja nesaņemat apstiprinājumu."
+"We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Mēs nevarējām apstiprināt jūsu maksājumu. Nemaksājiet vēlreiz. Sazinieties ar mums, ja nesaņemat apstiprinājumu."
