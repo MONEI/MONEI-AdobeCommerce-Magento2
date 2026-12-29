@@ -1,5 +1,9 @@
 # Changelog
 
+## <small>2.9.3 (2026-12-29)</small>
+
+* fix: read the payment details on the admin order page with the API key of the order's store (#124) ([0fe900f](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/0fe900f)), closes [#124](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/124)
+
 ## <small>2.9.2 (2026-12-29)</small>
 
 * fix: refund, capture and cancel in the admin with the API key of the order's store (#123) ([ec2cef0](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/ec2cef0)), closes [#123](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/123)
