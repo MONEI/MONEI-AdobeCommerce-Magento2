@@ -16,15 +16,19 @@ use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Controller\Result\RedirectFactory;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Message\ManagerInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
+use Magento\Sales\Model\Order;
 use Magento\Sales\Model\OrderFactory;
 use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
 use Monei\MoneiPayment\Api\PaymentProcessorInterface;
 use Monei\MoneiPayment\Model\Api\MoneiApiClient;
 use Monei\MoneiPayment\Model\Data\PaymentDTO;
 use Monei\MoneiPayment\Model\Data\PaymentDTOFactory;
+use Monei\MoneiPayment\Model\Payment\Monei;
 use Monei\MoneiPayment\Model\Payment\Status;
+use Monei\MoneiPayment\Service\Checkout\CartRecovery;
 use Monei\MoneiPayment\Service\Logger;
 
 /**
@@ -90,6 +94,11 @@ class Complete implements HttpGetActionInterface
     private PaymentDTOFactory $paymentDtoFactory;
 
     /**
+     * @var CartRecovery
+     */
+    private CartRecovery $cartRecovery;
+
+    /**
      * @param OrderRepositoryInterface $orderRepository
      * @param RedirectFactory $resultRedirectFactory
      * @param Logger $logger
@@ -101,6 +110,7 @@ class Complete implements HttpGetActionInterface
      * @param ManagerInterface $messageManager
      * @param OrderFactory $orderFactory
      * @param PaymentDTOFactory $paymentDtoFactory
+     * @param CartRecovery $cartRecovery
      */
     public function __construct(
         OrderRepositoryInterface $orderRepository,
@@ -113,7 +123,8 @@ class Complete implements HttpGetActionInterface
         Session $checkoutSession,
         ManagerInterface $messageManager,
         OrderFactory $orderFactory,
-        PaymentDTOFactory $paymentDtoFactory
+        PaymentDTOFactory $paymentDtoFactory,
+        CartRecovery $cartRecovery
     ) {
         $this->orderRepository = $orderRepository;
         $this->resultRedirectFactory = $resultRedirectFactory;
@@ -126,6 +137,7 @@ class Complete implements HttpGetActionInterface
         $this->messageManager = $messageManager;
         $this->orderFactory = $orderFactory;
         $this->paymentDtoFactory = $paymentDtoFactory;
+        $this->cartRecovery = $cartRecovery;
     }
 
     /**
@@ -205,12 +217,15 @@ class Complete implements HttpGetActionInterface
     private function handleMissingPaymentId(): Redirect
     {
         $this->logger->error('[Complete] Missing payment ID');
+        $order = $this->checkoutSession->getLastRealOrder();
+        if ($order->getEntityId() && in_array($order->getPayment()?->getMethod(), Monei::PAYMENT_METHODS_MONEI, true)) {
+            return $this->resultRedirectFactory->create()->setPath(
+                $this->cartRecovery->recover($order, new LocalizedException(__('The payment ID is missing.')))
+            );
+        }
         $this->messageManager->addErrorMessage(
             __('There was a problem processing your payment. Please try again.')
         );
-
-        // Just restore any possible quote
-        $this->safelyRestoreQuote();
 
         return $this->redirectToCart();
     }
@@ -280,7 +295,8 @@ class Complete implements HttpGetActionInterface
             ]);
 
             // Route based on payment status only, not the processor result
-            if ($paymentDTO->isSucceeded() || $paymentDTO->isAuthorized()) {
+            // Only a Multibanco payment is still pending here: the buyer pays it later, with the reference.
+            if ($paymentDTO->isSucceeded() || $paymentDTO->isAuthorized() || $paymentDTO->isPending()) {
                 return $this->handleSuccessfulPayment();
             } else {
                 return $this->handleFailedPayment($paymentDTO);
@@ -381,8 +397,14 @@ class Complete implements HttpGetActionInterface
             ]);
         }
 
-        // Restore the checkout session quote for failed payments
-        $this->safelyRestoreQuote($paymentDTO->getOrderId());
+        // The buyer can open the page of an old payment again, after a newer order.
+        $order = $this->loadLastOrder();
+        $isOrderOfPayment = $order->getEntityId() && $order->getIncrementId() === $paymentDTO->getOrderId();
+        // Another payment can hold the order.
+        if ($isOrderOfPayment && !$order->isCanceled()) {
+            return $this->handleUnknownResult();
+        }
+        $isCartRestored = $isOrderOfPayment && $this->safelyRestoreQuote($paymentDTO->getOrderId());
 
         // Get error code and error message if available
         $errorMessage = $paymentDTO->getStatusMessage();
@@ -392,6 +414,10 @@ class Complete implements HttpGetActionInterface
             // Use the specific error message from MONEI if available
             $this->messageManager->addErrorMessage(
                 __('Payment error: %1', $errorMessage)
+            );
+        } elseif (!$isCartRestored) {
+            $this->messageManager->addErrorMessage(
+                __('There was a problem processing your payment. Please try again.')
             );
         } elseif ($paymentDTO->isCanceled()) {
             $this->messageManager->addErrorMessage(
@@ -425,26 +451,33 @@ class Complete implements HttpGetActionInterface
     }
 
     /**
-     * Safely restore quote (with error handling)
+     * Load the last order of the checkout session. The session's copy can be older than a callback.
      *
-     * @param string|null $orderId For logging purposes
-     * @return void
+     * @return Order Empty when the session has no order
      */
-    private function safelyRestoreQuote(?string $orderId = null): void
+    private function loadLastOrder(): Order
+    {
+        // @phpstan-ignore-next-line
+        return $this->orderFactory->create()->load($this->checkoutSession->getLastRealOrder()->getEntityId());
+    }
+
+    /**
+     * Restore the cart of the last order, without an exception
+     *
+     * @param string $orderId For logging purposes
+     * @return bool False when the cart is not restored
+     */
+    private function safelyRestoreQuote(string $orderId): bool
     {
         try {
-            $this->checkoutSession->restoreQuote();
-            if ($orderId) {
-                $this->logger->info('[Complete] Restored quote for order: ' . $orderId);
-            } else {
-                $this->logger->info('[Complete] Restored quote');
-            }
+            $isRestored = $this->checkoutSession->restoreQuote();
+            $this->logger->info('[Complete] Restored quote for order: ' . $orderId, ['restored' => $isRestored]);
+
+            return $isRestored;
         } catch (\Exception $e) {
-            if ($orderId) {
-                $this->logger->error('[Complete] Failed to restore quote for order ' . $orderId . ': ' . $e->getMessage());
-            } else {
-                $this->logger->error('[Complete] Failed to restore quote: ' . $e->getMessage());
-            }
+            $this->logger->error('[Complete] Failed to restore quote for order ' . $orderId . ': ' . $e->getMessage());
+
+            return false;
         }
     }
 
