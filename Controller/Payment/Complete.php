@@ -164,7 +164,7 @@ class Complete implements HttpGetActionInterface
                     'payment_id' => $paymentId,
                     'error' => $e->getMessage()
                 ]);
-                return $this->handleGenericError();
+                return $this->handleUnknownResult();
             }
 
             // Wait for any ongoing payment processing
@@ -178,7 +178,7 @@ class Complete implements HttpGetActionInterface
                 'trace' => $e->getTraceAsString()
             ]);
 
-            return $this->handleGenericError();
+            return $this->handleUnknownResult();
         }
     }
 
@@ -293,14 +293,7 @@ class Complete implements HttpGetActionInterface
                 'trace' => $e->getTraceAsString()
             ]);
 
-            // Process the failed payment
-            $this->handleFailedPayment($paymentDTO);
-
-            $this->messageManager->addErrorMessage(
-                __('An error occurred while processing your payment. Please try again.')
-            );
-
-            return $this->redirectToCart();
+            return $this->handleUnknownResult();
         }
     }
 
@@ -418,19 +411,17 @@ class Complete implements HttpGetActionInterface
     }
 
     /**
-     * Handle generic error case
+     * Keep the cart closed: the buyer can be charged already, and would pay twice
      *
      * @return Redirect
      */
-    private function handleGenericError(): Redirect
+    private function handleUnknownResult(): Redirect
     {
-        $this->messageManager->addErrorMessage(
-            __('An unexpected error occurred. Please try again or contact customer support.')
+        $this->messageManager->addNoticeMessage(
+            __('We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.')
         );
 
-        $this->safelyRestoreQuote();
-
-        return $this->redirectToCart();
+        return $this->resultRedirectFactory->create()->setPath('checkout/onepage/success');
     }
 
     /**
