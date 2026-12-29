@@ -30,6 +30,7 @@ use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\RefundPaymentInterface;
 use Monei\MoneiPayment\Gateway\Command\Refund;
 use Monei\MoneiPayment\Model\Payment\Status;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
 use Monei\MoneiPayment\Service\Logger;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
@@ -288,5 +289,25 @@ class RefundTest extends TestCase
             'payment' => $this->_paymentDOMock,
             'amount' => $amount
         ]);
+    }
+
+    /**
+     * Bug: after a timeout the admin reads "try again later", refunds again, and the buyer gets the money twice
+     *
+     * @return void
+     */
+    public function testUnknownResultAsksToCheckThePaymentBeforeASecondTry(): void
+    {
+        $this->_orderMock->method('getData')->willReturn('pay_123456789');
+        $this->_refundPaymentServiceMock->method('execute')->willThrowException(
+            new OutcomeUnknown(__('MONEI payment service is currently unavailable. Please try again later.'))
+        );
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage(
+            'MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.'
+        );
+
+        $this->_command->execute(['payment' => $this->_paymentDOMock, 'amount' => 10.0]);
     }
 }

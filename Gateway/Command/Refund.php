@@ -18,6 +18,7 @@ use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\RefundPaymentInterface;
 use Monei\MoneiPayment\Model\Payment\Status;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
 use Monei\MoneiPayment\Service\Logger;
 
 /**
@@ -148,7 +149,12 @@ class Refund implements CommandInterface
                 ]
             );
 
-            throw new \RuntimeException((string) __('Error processing refund: %1', $e->getMessage()), 0, $e);
+            // A second try after a refund that exists returns the money twice.
+            $phrase = $e instanceof OutcomeUnknown
+                ? __('MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.')
+                : __('Error processing refund: %1', $e->getMessage());
+
+            throw new \RuntimeException((string) $phrase, 0, $e);
         }
 
         return null;

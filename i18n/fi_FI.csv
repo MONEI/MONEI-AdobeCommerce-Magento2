@@ -341,3 +341,4 @@
 "Transaction declined during ClickToPay payment process","Tapahtuma hylätty ClickToPay-maksuprosessin aikana"
 "Incorrect ClickToPay configuration","Virheellinen ClickToPay-konfiguraatio"
 "Transaction declined during Cofidis payment process","Tapahtuma hylätty Cofidis-maksuprosessin aikana"
+"MONEI gave no clear answer. The refund may already exist. Check the payment in MONEI before you try again.","MONEI ei antanut selvää vastausta. Hyvitys on ehkä jo olemassa. Tarkista maksu MONEIssa ennen kuin yrität uudelleen."
