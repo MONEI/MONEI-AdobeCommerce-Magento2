@@ -34,7 +34,7 @@
     "magento/module-sales": "103.0.*",
     "magento/module-tax": "100.4.*",
     "magento/module-vault": "101.2.*",
-    "monei/monei-php-sdk": "^2.18.3",
+    "monei/monei-php-sdk": "^2.21.4",
     "monolog/monolog": "^2.0 || ^3.0"
   },
   "conflict": {
