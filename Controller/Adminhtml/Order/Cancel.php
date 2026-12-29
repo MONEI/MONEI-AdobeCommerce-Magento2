@@ -19,6 +19,8 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Serialize\SerializerInterface;
 use Magento\Sales\Api\OrderManagementInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
+use Magento\Sales\Model\OrderFactory;
+use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\CancelPaymentInterface;
 use Psr\Log\LoggerInterface;
@@ -66,6 +68,11 @@ class Cancel extends Action
     private $serializer;
 
     /**
+     * @var OrderFactory
+     */
+    private OrderFactory $orderFactory;
+
+    /**
      * Constructor for Cancel controller.
      *
      * @param Context $context
@@ -75,6 +82,7 @@ class Cancel extends Action
      * @param OrderRepositoryInterface $orderRepository
      * @param LoggerInterface $logger
      * @param SerializerInterface $serializer
+     * @param OrderFactory $orderFactory
      */
     public function __construct(
         Context $context,
@@ -83,7 +91,8 @@ class Cancel extends Action
         OrderManagementInterface $orderManagement,
         OrderRepositoryInterface $orderRepository,
         LoggerInterface $logger,
-        SerializerInterface $serializer
+        SerializerInterface $serializer,
+        OrderFactory $orderFactory
     ) {
         parent::__construct($context);
         $this->resultJsonFactory = $resultJsonFactory;
@@ -92,6 +101,7 @@ class Cancel extends Action
         $this->orderRepository = $orderRepository;
         $this->logger = $logger;
         $this->serializer = $serializer;
+        $this->orderFactory = $orderFactory;
     }
 
     /**
@@ -108,11 +118,8 @@ class Cancel extends Action
 
         /** @var Json $resultJson */
         $resultJson = $this->resultJsonFactory->create();
-        if (!isset($params['payment_id']) || !isset($params['cancellation_reason']) || !isset($params['order_id'])) {
+        if (!isset($params['cancellation_reason']) || !isset($params['order_id'])) {
             $missingParams = [];
-            if (!isset($params['payment_id'])) {
-                $missingParams[] = 'payment_id';
-            }
             if (!isset($params['cancellation_reason'])) {
                 $missingParams[] = 'cancellation_reason';
             }
@@ -144,12 +151,18 @@ class Cancel extends Action
             return $resultJson->setData($response);
         }
 
-        $data = [
-            'payment_id' => $params['payment_id'],
-            'cancellation_reason' => $params['cancellation_reason'],
-        ];
-
         try {
+            // The payment and the store come from the order, so a request cannot cancel the payment of another order.
+            // Not through the repository: it keeps this copy, and MONEI's callback can cancel the order during the call
+            // to MONEI. The cancel below would then see the old state and return the stock a second time.
+            $order = $this->orderFactory->create();
+            // @phpstan-ignore-next-line
+            $order->load((int) $params['order_id']);
+            $data = [
+                'payment_id' => $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID),
+                'cancellation_reason' => $params['cancellation_reason'],
+                'store_id' => (int) $order->getStoreId(),
+            ];
             $response = $this->cancelPaymentService->execute($data);
 
             // Log the response from the cancel payment service
@@ -157,7 +170,7 @@ class Cancel extends Action
                 '[AdminCancel] Processing payment cancellation',
                 [
                     'order_id' => $params['order_id'],
-                    'payment_id' => $params['payment_id'],
+                    'payment_id' => $data['payment_id'],
                     'response' => $response
                 ]
             );

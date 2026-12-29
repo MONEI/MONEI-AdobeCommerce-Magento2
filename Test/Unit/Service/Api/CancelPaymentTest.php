@@ -204,4 +204,21 @@ class CancelPaymentTest extends TestCase
 
         $this->_cancelPaymentService->execute($params);
     }
+
+    /**
+     * Bug: in the admin, the cancellation used the API key of the default store, also for an order of a store with its own key
+     */
+    public function testCancelUsesTheApiKeyOfTheGivenStore(): void
+    {
+        $paymentsApi = $this->createMock(PaymentsApi::class);
+        $paymentsApi->method('get')->willReturn(new MoneiPayment(['amount' => 1000]));
+        $paymentsApi->expects($this->once())->method('cancel')->willReturn(new MoneiPayment(['id' => 'pay_1']));
+        $storeSdk = $this->createMock(MoneiClient::class);
+        $storeSdk->payments = $paymentsApi;
+        $apiClient = $this->createMock(MoneiApiClient::class);
+        $apiClient->method('getMoneiSdk')->with(7)->willReturn($storeSdk);
+        $service = new CancelPayment($this->_loggerMock, $this->_apiExceptionHandlerMock, $apiClient);
+
+        $service->execute(['payment_id' => 'pay_1', 'cancellation_reason' => 'requested_by_customer', 'store_id' => 7]);
+    }
 }

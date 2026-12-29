@@ -57,7 +57,7 @@ class CancelPayment extends AbstractApiService implements CancelPaymentInterface
     /**
      * Execute payment cancellation request.
      *
-     * @param array $data Payment data including payment_id and cancellation_reason
+     * @param array $data Payment data: payment_id, cancellation_reason, and store_id for the API key of that store
      *
      * @return Payment MONEI SDK Payment object
      * @throws LocalizedException If the payment cannot be cancelled
@@ -86,7 +86,8 @@ class CancelPayment extends AbstractApiService implements CancelPaymentInterface
             function (MoneiClient $moneiSdk) use ($data, $cancelRequest) {
                 return $moneiSdk->payments->cancel($data['payment_id'], $cancelRequest);
             },
-            $data
+            $data,
+            isset($data['store_id']) ? (int) $data['store_id'] : null
         );
     }
 }

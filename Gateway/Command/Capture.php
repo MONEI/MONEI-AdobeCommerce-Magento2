@@ -112,7 +112,8 @@ class Capture implements CommandInterface
 
         $data = [
             'paymentId' => $paymentId,
-            'amount' => $commandSubject['amount']  // Amount will be converted to cents in the service
+            'amount' => $commandSubject['amount'],  // Amount will be converted to cents in the service
+            'storeId' => (int) $order->getStoreId(),
         ];
 
         $this->logger->debug('[Capture] Payment request', [

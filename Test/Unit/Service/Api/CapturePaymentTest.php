@@ -238,4 +238,21 @@ class CapturePaymentTest extends TestCase
 
         $this->_capturePaymentService->execute($params);
     }
+
+    /**
+     * Bug: in the admin, the capture used the API key of the default store, also for an order of a store with its own key
+     */
+    public function testCaptureUsesTheApiKeyOfTheGivenStore(): void
+    {
+        $paymentsApi = $this->createMock(PaymentsApi::class);
+        $paymentsApi->method('get')->willReturn(new MoneiPayment(['amount' => 1000]));
+        $paymentsApi->expects($this->once())->method('capture')->willReturn(new MoneiPayment(['id' => 'pay_1']));
+        $storeSdk = $this->createMock(MoneiClient::class);
+        $storeSdk->payments = $paymentsApi;
+        $apiClient = $this->createMock(MoneiApiClient::class);
+        $apiClient->method('getMoneiSdk')->with(7)->willReturn($storeSdk);
+        $service = new CapturePayment($this->_loggerMock, $this->_apiExceptionHandlerMock, $apiClient);
+
+        $service->execute(['paymentId' => 'pay_1', 'amount' => 10.0, 'storeId' => 7]);
+    }
 }
