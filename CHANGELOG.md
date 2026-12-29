@@ -1,5 +1,10 @@
 # Changelog
 
+## <small>2.9.2 (2026-12-29)</small>
+
+* fix: refund, capture and cancel in the admin with the API key of the order's store (#123) ([ec2cef0](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/ec2cef0)), closes [#123](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/123)
+* fix: show why MONEI refused a refund (#122) ([cfb6ece](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/cfb6ece)), closes [#122](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/122)
+
 ## <small>2.9.1 (2026-12-29)</small>
 
 * fix: give the cart back on the complete page only for the canceled order of the payment (#118) ([5184b14](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/5184b14)), closes [#118](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/118)
