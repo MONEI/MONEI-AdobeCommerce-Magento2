@@ -17,7 +17,7 @@ use Magento\Payment\Block\Info;
 use Magento\Sales\Model\Order\Payment;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Helper\PaymentMethodFormatterInterface;
-use Monei\MoneiPayment\Service\Api\GetPayment;
+use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
 use Monei\MoneiPayment\Service\Logger;
 
 /**
@@ -44,7 +44,7 @@ class Monei extends Info
     /**
      * Service for retrieving payment information from Monei.
      *
-     * @var GetPayment
+     * @var GetPaymentInterface
      */
     private $paymentService;
 
@@ -61,14 +61,14 @@ class Monei extends Info
     /**
      * Constructor.
      *
-     * @param GetPayment $paymentService
+     * @param GetPaymentInterface $paymentService
      * @param Template\Context $context
      * @param Logger $logger
      * @param PaymentMethodFormatterInterface $paymentMethodFormatter
      * @param array $data
      */
     public function __construct(
-        GetPayment $paymentService,
+        GetPaymentInterface $paymentService,
         Template\Context $context,
         Logger $logger,
         PaymentMethodFormatterInterface $paymentMethodFormatter,
@@ -102,7 +102,8 @@ class Monei extends Info
         }
 
         try {
-            // On an admin page, the current store is not the store of the order.
+            // On an admin page, the current store is not the store of the order. The interface cannot declare the store
+            // ID without breaking classes that implement it; such a class ignores the second argument.
             $storeId = (int) $payment->getOrder()->getStoreId();
             /** @var Payment $payment */
             $payment = $this->paymentService->execute($monei_payment_id, $storeId);
