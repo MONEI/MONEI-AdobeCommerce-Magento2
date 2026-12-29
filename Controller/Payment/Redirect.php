@@ -14,6 +14,7 @@ namespace Monei\MoneiPayment\Controller\Payment;
 use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\Controller\Result\Redirect as MagentoRedirect;
+use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Message\ManagerInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\OrderPaymentRepositoryInterface;
@@ -26,6 +27,7 @@ use Monei\Model\PaymentNextAction;
 use Monei\MoneiPayment\Api\LockManagerInterface;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
+use Monei\MoneiPayment\Model\Payment\Monei;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Api\OrderHeld;
 use Monei\MoneiPayment\Service\Logger;
@@ -148,13 +150,15 @@ class Redirect implements HttpGetActionInterface
         /** @var OrderInterface $order */
         $order = $this->checkoutSession->getLastRealOrder();
         // The order is empty with an expired session, and on a reload after the cart was given back.
-        if (!$order->getEntityId()) {
+        if (!$order->getEntityId()
+            || !in_array($order->getPayment()?->getMethod(), Monei::PAYMENT_METHODS_MONEI, true)
+        ) {
             return $this->resultRedirectFactory->setPath('checkout/cart');
         }
 
         try {
             return $this->redirectToPayment($order);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->logger->error('[Redirect] The payment was not created', [
                 'order_id' => $order->getIncrementId(),
                 'error' => $e->getMessage()
@@ -225,11 +229,11 @@ class Redirect implements HttpGetActionInterface
      * Give the cart back, but only when no payment can hold the order: a second order could charge the buyer twice.
      *
      * @param OrderInterface $order
-     * @param \Exception $failure
+     * @param \Throwable $failure
      *
      * @return MagentoRedirect
      */
-    private function handleFailure($order, \Exception $failure)
+    private function handleFailure($order, \Throwable $failure)
     {
         try {
             // Without the lock, this save could overwrite an order that a callback settles at the same time.
@@ -245,11 +249,13 @@ class Redirect implements HttpGetActionInterface
                 return $this->resultRedirectFactory->setPath('checkout/onepage/success');
             }
 
-            $this->checkoutSession->restoreQuote();
+            if (!$this->checkoutSession->restoreQuote()) {
+                throw new LocalizedException(__('The cart of the order does not exist.'));
+            }
             $this->messageManager->addErrorMessage(
                 __('There was a problem processing your payment. Your cart has been restored so you can try again.')
             );
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             $this->logger->critical('[Redirect] The cart was not restored', [
                 'order_id' => $order->getIncrementId(),
                 'error' => $e->getMessage()
@@ -263,20 +269,25 @@ class Redirect implements HttpGetActionInterface
     }
 
     /**
-     * Cancel the order, unless a payment settled it.
+     * Cancel the order, unless a payment can hold it.
      *
      * @param int $orderId
      *
-     * @return bool False when the order is settled
+     * @return bool False when the order is not canceled
      */
     private function cancelUnpaidOrder(int $orderId): bool
     {
         // The session's copy predates the create call: a callback can settle the order meanwhile.
         $order = $this->orderRepository->get($orderId);
-        if (in_array($order->getState(), [Order::STATE_PROCESSING, Order::STATE_COMPLETE, Order::STATE_CLOSED], true)) {
+        // Magento can cancel an authorized order, because it has no invoice.
+        if ($order->getState() === Order::STATE_PROCESSING) {
             return false;
         }
         $order->cancel();
+        // Magento keeps an order on hold without an error. The module holds an order whose paid amount is wrong.
+        if (!$order->isCanceled()) {
+            return false;
+        }
         $this->orderRepository->save($order);
 
         return true;
