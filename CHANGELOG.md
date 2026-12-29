@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.9.0 (2026-12-29)
+
+* feat: store the MONEI payment methods list and check the API key format (#115) ([9097865](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/9097865)), closes [#115](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/115)
+
 ## <small>2.8.1 (2026-12-22)</small>
 
 * fix: one place order attempt at a time for the card, and an error for every store failure (#114) ([5fd9dfe](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/commit/5fd9dfe)), closes [#114](https://github.com/MONEI/MONEI-AdobeCommerce-Magento2/issues/114)
