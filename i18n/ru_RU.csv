@@ -234,3 +234,4 @@
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","У этого заказа уже есть платёж, поэтому новый платёж не был начат. Свяжитесь с нами, если вы не получите подтверждение."
 "This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","У этого заказа уже есть платёж, поэтому он не был отменён. Свяжитесь с нами, если вы не получите подтверждение."
 "We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","Не удалось подтвердить ваш платёж. Не платите повторно. Свяжитесь с нами, если вы не получите подтверждение."
+"There was a problem processing your payment. Please try again.","При обработке вашего платежа возникла проблема. Пожалуйста, попробуйте снова."

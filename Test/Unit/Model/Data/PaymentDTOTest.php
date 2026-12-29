@@ -14,6 +14,7 @@ namespace Monei\MoneiPayment\Test\Unit\Model\Data;
 use Magento\Framework\Exception\LocalizedException;
 use Monei\Model\Payment as MoneiPayment;
 use Monei\Model\PaymentMethods;
+use Monei\Model\PaymentPaymentMethod;
 use Monei\MoneiPayment\Model\Data\PaymentDTO;
 use Monei\MoneiPayment\Model\Payment\Status;
 use Monei\MoneiPayment\Model\Service\StatusCodeHandler;
@@ -305,8 +306,7 @@ class PaymentDTOTest extends TestCase
     {
         // Create a mock payment object with card payment method
         $cardPaymentMock = $this->createMock(MoneiPayment::class);
-        $cardPaymentMethod = new \stdClass();
-        $cardPaymentMethod->type = PaymentMethods::PAYMENT_METHODS_CARD;
+        $cardPaymentMethod = new PaymentPaymentMethod(['method' => PaymentMethods::PAYMENT_METHODS_CARD]);
         $cardPaymentMock->method('getPaymentMethod')->willReturn($cardPaymentMethod);
 
         // Create raw data with the original payment object for card
@@ -340,8 +340,7 @@ class PaymentDTOTest extends TestCase
 
         // Create a mock for mbway payment
         $mbwayPaymentMock = $this->createMock(MoneiPayment::class);
-        $mbwayPaymentMethod = new \stdClass();
-        $mbwayPaymentMethod->type = PaymentMethods::PAYMENT_METHODS_MBWAY;
+        $mbwayPaymentMethod = new PaymentPaymentMethod(['method' => PaymentMethods::PAYMENT_METHODS_MBWAY]);
         $mbwayPaymentMock->method('getPaymentMethod')->willReturn($mbwayPaymentMethod);
 
         // Create raw data with the original payment object for mbway

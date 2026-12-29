@@ -35,7 +35,10 @@ use Monei\MoneiPayment\Controller\Payment\Complete;
 use Monei\MoneiPayment\Model\Api\MoneiApiClient;
 use Monei\MoneiPayment\Model\Data\PaymentDTO;
 use Monei\MoneiPayment\Model\Data\PaymentDTOFactory;
+use Monei\MoneiPayment\Model\Service\StatusCodeHandler;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Test\Unit\Service\Checkout\CartRecoveryFixture;
+use Monei\ObjectSerializer;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 
@@ -47,6 +50,8 @@ use PHPUnit\Framework\TestCase;
  */
 class CompleteTest extends TestCase
 {
+    use CartRecoveryFixture;
+
     /**
      * Complete controller instance
      *
@@ -180,8 +185,6 @@ class CompleteTest extends TestCase
         $this->_apiClientMock = $this->createMock(MoneiApiClient::class);
         $this->_getPaymentServiceMock = $this->createMock(GetPaymentInterface::class);
         $this->_requestMock = $this->createMock(HttpRequest::class);
-        $this->_checkoutSessionMock = $this->createMock(Session::class);
-        $this->_messageManagerMock = $this->createMock(ManagerInterface::class);
         $this->_orderFactoryMock = $this->createMock(OrderFactory::class);
         $this->_paymentDtoFactoryMock = $this->createMock(PaymentDTOFactory::class);
         $this->_redirectMock = $this->createMock(Redirect::class);
@@ -192,6 +195,13 @@ class CompleteTest extends TestCase
 
         // Configure redirect factory
         $this->_resultRedirectFactoryMock->method('create')->willReturn($this->_redirectMock);
+
+        $recovery = $this->cartRecovery(Order::STATE_NEW);
+        $this->_checkoutSessionMock = $this->session;
+        $this->_messageManagerMock = $this->messages;
+        $this->_orderFactoryMock->method('create')->willReturn($this->_orderMock);
+        $this->_orderMock->method('load')->willReturnSelf();
+        $this->_orderMock->method('getEntityId')->willReturn(123);
 
         $this->_completeController = new Complete(
             $this->_orderRepositoryMock,
@@ -204,8 +214,10 @@ class CompleteTest extends TestCase
             $this->_checkoutSessionMock,
             $this->_messageManagerMock,
             $this->_orderFactoryMock,
-            $this->_paymentDtoFactoryMock
+            $this->_paymentDtoFactoryMock,
+            $recovery
         );
+        $this->orderLockIsFree();
     }
 
     /**
@@ -321,90 +333,148 @@ class CompleteTest extends TestCase
     }
 
     /**
-     * Test failed payment redirect
+     * Bug: the page of a failed payment gives the cart back for an order that is paid or can be paid: a newer order,
+     * or an order that another payment holds. The buyer pays twice.
+     *
+     * @dataProvider failedPaymentProvider
      */
-    public function testExecuteWithFailedPayment(): void
-    {
-        // Request parameters
-        $params = [
-            'id' => 'pay_123456',
-            'orderId' => '100000123'
-        ];
-        $this->_requestMock->method('getParams')->willReturn($params);
+    public function testAFailedPaymentGivesBackOnlyTheCartOfItsCanceledOrder(
+        array $payment,
+        string $lastOrder,
+        bool $isCanceled,
+        ?bool $restoreResult,
+        string $path,
+        string $text
+    ): void {
+        // The session's copy is older than the cancel: only the stored order says that it is canceled.
+        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->sessionOrder());
+        $this->_orderMock->method('getIncrementId')->willReturn($lastOrder);
+        $this->_orderMock->method('isCanceled')->willReturn($isCanceled);
+        $this->_checkoutSessionMock->expects($restoreResult === null ? $this->never() : $this->once())
+            ->method('restoreQuote')->willReturn((bool) $restoreResult);
 
-        // Mock payment processor is not processing
-        $this->_paymentProcessorMock->method('isProcessing')->with('100000123', 'pay_123456')->willReturn(false);
-
-        // GetPayment service returns a payment
-        $this->_getPaymentServiceMock->method('execute')->with('pay_123456')->willReturn($this->_moneiPaymentMock);
-
-        // Payment DTO configuration
-        $this->_paymentDtoMock->method('getId')->willReturn('pay_123456');
-        $this->_paymentDtoMock->method('getOrderId')->willReturn('100000123');
-        $this->_paymentDtoMock->method('getStatus')->willReturn('FAILED');
-        $this->_paymentDtoMock->method('getRawData')->willReturn(['id' => 'pay_123456', 'status' => 'FAILED']);
-        $this->_paymentDtoMock->method('isSucceeded')->willReturn(false);
-        $this->_paymentDtoMock->method('isAuthorized')->willReturn(false);
-        $this->_paymentDtoMock->method('isPending')->willReturn(false);
-        $this->_paymentDtoMock->method('isFailed')->willReturn(true);
-        $this->_paymentDtoMock->method('getStatusMessage')->willReturn('Payment declined');
-
-        // Factory returns the DTO
-        $this
-            ->_paymentDtoFactoryMock
-            ->method('createFromPaymentObject')
-            ->with($this->_moneiPaymentMock)
-            ->willReturn($this->_paymentDtoMock);
-
-        // Process payment returns success (processing was successful even though payment failed)
-        $this->_processingResultMock->method('isSuccess')->willReturn(true);
-        $this
-            ->_paymentProcessorMock
-            ->method('process')
-            ->with('100000123', 'pay_123456', $this->anything())
-            ->willReturn($this->_processingResultMock);
-
-        // Redirect to cart
-        $this
-            ->_redirectMock
-            ->method('setPath')
-            ->with('checkout/cart')
-            ->willReturnSelf();
-
-        // Execute the controller
-        $result = $this->_completeController->execute();
-
-        // Assert redirect
-        $this->assertSame($this->_redirectMock, $result);
+        $this->assertSame($path, $this->openPage($payment));
+        $this->assertSame([$text], $this->shown);
     }
 
     /**
-     * Test with missing payment ID
+     * @return array
      */
-    public function testExecuteWithMissingPaymentId(): void
+    public static function failedPaymentProvider(): array
     {
-        // Request parameters without payment ID
-        $params = [
-            'orderId' => '100000123'
+        $tryAgain = 'There was a problem processing your payment. Please try again.';
+
+        return [
+            'failed' => [['status' => 'FAILED'], '100000123', true, true, 'checkout/cart',
+                'There was a problem processing your payment. Your cart has been restored so you can try again.'],
+            'failed, with a reason' => [['status' => 'FAILED', 'statusCode' => 'E201'], '100000123', true, true,
+                'checkout/cart', 'Payment error: Transaction declined by the card-issuing bank'],
+            'expired' => [['status' => 'EXPIRED'], '100000123', true, true, 'checkout/cart',
+                'Your payment expired. Your cart has been restored so you can try again.'],
+            'canceled' => [['status' => 'CANCELED'], '100000123', true, true, 'checkout/cart',
+                'Your payment was canceled. Your cart has been restored so you can try again.'],
+            'the cart does not exist any more' =>
+                [['status' => 'FAILED'], '100000123', true, false, 'checkout/cart', $tryAgain],
+            'the last order is a newer one' =>
+                [['status' => 'FAILED'], '100000124', false, null, 'checkout/cart', $tryAgain],
+            'another payment holds the order' => [['status' => 'FAILED'], '100000123', false, null,
+                'checkout/onepage/success',
+                'We could not confirm your payment. Do not pay again. '
+                    . 'Contact us if you do not receive a confirmation.'],
         ];
-        $this->_requestMock->method('getParams')->willReturn($params);
+    }
 
-        // Mock order from session
+    /**
+     * Bug: a failure of the restore answers the buyer with an error 500, or says that the cart is back.
+     */
+    public function testAFailedRestoreIsNotReportedAsRestored(): void
+    {
+        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->sessionOrder());
         $this->_orderMock->method('getIncrementId')->willReturn('100000123');
-        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->_orderMock);
+        $this->_orderMock->method('isCanceled')->willReturn(true);
+        $this->_checkoutSessionMock->method('restoreQuote')->willThrowException(new \RuntimeException('Deadlock'));
 
-        // Redirect to cart
-        $this
-            ->_redirectMock
-            ->method('setPath')
-            ->with('checkout/cart')
-            ->willReturnSelf();
+        $this->assertSame('checkout/cart', $this->openPage(['status' => 'FAILED']));
+        $this->assertSame(['There was a problem processing your payment. Please try again.'], $this->shown);
+    }
 
-        // Execute the controller
-        $result = $this->_completeController->execute();
+    /**
+     * Bug: the page does not recognize Multibanco. The buyer, who pays later with the reference, waits on the loading
+     * page without an end. Or the unpaid order gets the authorized status.
+     */
+    public function testAPendingMultibancoPaymentShowsTheOrderPageAndLeavesTheOrder(): void
+    {
+        $this->_checkoutSessionMock->expects($this->never())->method('restoreQuote');
+        $this->_paymentProcessorMock->expects($this->never())->method('process');
 
-        // Assert redirect
-        $this->assertSame($this->_redirectMock, $result);
+        $path = $this->openPage(['status' => 'PENDING', 'paymentMethod' => ['method' => 'multibanco']]);
+
+        $this->assertSame('checkout/onepage/success', $path);
+        $this->assertSame([], $this->shown);
+    }
+
+    /**
+     * Bug: the address without a payment ID gives the cart of a paid order back.
+     *
+     * @dataProvider missingPaymentIdProvider
+     */
+    public function testWithoutAPaymentIdTheCartFollowsTheSharedRule(string $method, array $saved, string $text): void
+    {
+        $this->_requestMock->method('getParams')->willReturn([]);
+        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->sessionOrder($method));
+        $this->_checkoutSessionMock->expects($saved ? $this->once() : $this->never())
+            ->method('restoreQuote')->willReturn(true);
+        $path = '';
+        $this->_redirectMock->method('setPath')->willReturnCallback(function (string $to) use (&$path) {
+            $path = $to;
+            return $this->_redirectMock;
+        });
+
+        $this->_completeController->execute();
+
+        $this->assertSame('checkout/cart', $path);
+        $this->assertSame($saved, $this->savedStates);
+        $this->assertSame([$text], $this->shown);
+    }
+
+    /**
+     * @return array
+     */
+    public static function missingPaymentIdProvider(): array
+    {
+        return [
+            'unpaid MONEI order' => ['monei', [Order::STATE_CANCELED],
+                'There was a problem processing your payment. Your cart has been restored so you can try again.'],
+            'another payment method' =>
+                ['banktransfer', [], 'There was a problem processing your payment. Please try again.'],
+        ];
+    }
+
+    /**
+     * Open the page of payment pay_1 of order 100000123
+     *
+     * @param array $payment The fields of MONEI's answer that differ
+     * @return string The path of the page that the buyer sees
+     */
+    private function openPage(array $payment): string
+    {
+        $answer = $payment + ['id' => 'pay_1', 'amount' => 100, 'currency' => 'EUR', 'orderId' => '100000123'];
+        $this->_requestMock->method('getParams')->willReturn(['id' => 'pay_1']);
+        $this->_getPaymentServiceMock->method('execute')->with('pay_1')
+            ->willReturn(ObjectSerializer::deserialize(json_decode(json_encode($answer)), MoneiPayment::class));
+        $this->_paymentDtoFactoryMock->method('createFromPaymentObject')->willReturnCallback(
+            fn (MoneiPayment $sdkPayment) => PaymentDTO::fromPaymentObject(new StatusCodeHandler(), $sdkPayment)
+        );
+        $this->_paymentProcessorMock->method('process')->willReturn($this->_processingResultMock);
+        $path = '';
+        $this->_redirectMock->method('setPath')->willReturnCallback(function (string $to) use (&$path) {
+            $path = $to;
+            return $this->_redirectMock;
+        });
+
+        $this->assertSame($this->_redirectMock, $this->_completeController->execute());
+
+        return $path;
     }
 
     /**
@@ -702,11 +772,16 @@ class CompleteTest extends TestCase
         $this->_processingResultMock->method('isSuccess')->willReturn(true);
         $this->_paymentProcessorMock->method('process')->willReturn($this->_processingResultMock);
 
+        $this->_checkoutSessionMock->method('getLastRealOrder')->willReturn($this->_orderMock);
+        $this->_orderMock->method('getIncrementId')->willReturn('100000123');
+        $this->_orderMock->method('isCanceled')->willReturn(true);
+
         // Quote should be restored for a failed payment
         $this
             ->_checkoutSessionMock
             ->expects($this->once())
-            ->method('restoreQuote');
+            ->method('restoreQuote')
+            ->willReturn(true);
 
         // Error message should be shown for failed payment
         $this
@@ -725,228 +800,6 @@ class CompleteTest extends TestCase
         // Execute controller
         $result = $this->_completeController->execute();
 
-        $this->assertSame($this->_redirectMock, $result);
-    }
-
-    /**
-     * Test execute with failed payment containing specific error code and message
-     */
-    public function testExecuteWithFailedPaymentSpecificError(): void
-    {
-        // Request parameters
-        $params = [
-            'id' => 'pay_123456',
-            'orderId' => '100000123'
-        ];
-        $this->_requestMock->method('getParams')->willReturn($params);
-
-        // Setup redirect
-        $this
-            ->_redirectMock
-            ->method('setHeader')
-            ->willReturnSelf();
-
-        // Mock payment processor is not processing
-        $this->_paymentProcessorMock->method('isProcessing')->willReturn(false);
-
-        // GetPayment service returns a payment
-        $this->_getPaymentServiceMock->method('execute')->willReturn($this->_moneiPaymentMock);
-
-        // Payment DTO configuration - failed payment with specific error
-        $this->_paymentDtoMock->method('getId')->willReturn('pay_123456');
-        $this->_paymentDtoMock->method('getOrderId')->willReturn('100000123');
-        $this->_paymentDtoMock->method('getStatus')->willReturn('FAILED');
-        $this->_paymentDtoMock->method('getRawData')->willReturn([
-            'id' => 'pay_123456',
-            'status' => 'FAILED',
-            'statusCode' => 'card_declined',
-            'statusMessage' => 'Card was declined by issuer'
-        ]);
-        $this->_paymentDtoMock->method('isSucceeded')->willReturn(false);
-        $this->_paymentDtoMock->method('isAuthorized')->willReturn(false);
-        $this->_paymentDtoMock->method('isCanceled')->willReturn(false);
-        $this->_paymentDtoMock->method('isExpired')->willReturn(false);
-        $this->_paymentDtoMock->method('isPending')->willReturn(false);
-        $this->_paymentDtoMock->method('getStatusMessage')->willReturn('Card was declined by issuer');
-        $this->_paymentDtoMock->method('getStatusCode')->willReturn('card_declined');
-
-        // Factory returns the DTO
-        $this->_paymentDtoFactoryMock->method('createFromPaymentObject')->willReturn($this->_paymentDtoMock);
-
-        // Process payment returns failure result
-        $this->_processingResultMock->method('isSuccess')->willReturn(false);
-        $this->_paymentProcessorMock->method('process')->willReturn($this->_processingResultMock);
-
-        // Quote should be restored
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->once())
-            ->method('restoreQuote');
-
-        // Error message should contain error from payment
-        $this
-            ->_messageManagerMock
-            ->expects($this->once())
-            ->method('addErrorMessage');
-
-        // Should redirect to cart
-        $this
-            ->_redirectMock
-            ->expects($this->once())
-            ->method('setPath')
-            ->with('checkout/cart')
-            ->willReturnSelf();
-
-        // Execute controller
-        $result = $this->_completeController->execute();
-        $this->assertSame($this->_redirectMock, $result);
-    }
-
-    /**
-     * Test execute with expired payment
-     */
-    public function testExecuteWithExpiredPayment(): void
-    {
-        // Request parameters
-        $params = [
-            'id' => 'pay_123456',
-            'orderId' => '100000123'
-        ];
-        $this->_requestMock->method('getParams')->willReturn($params);
-
-        // Setup redirect
-        $this
-            ->_redirectMock
-            ->method('setHeader')
-            ->willReturnSelf();
-
-        // Mock payment processor is not processing
-        $this->_paymentProcessorMock->method('isProcessing')->willReturn(false);
-
-        // GetPayment service returns a payment
-        $this->_getPaymentServiceMock->method('execute')->willReturn($this->_moneiPaymentMock);
-
-        // Payment DTO configuration - expired payment
-        $this->_paymentDtoMock->method('getId')->willReturn('pay_123456');
-        $this->_paymentDtoMock->method('getOrderId')->willReturn('100000123');
-        $this->_paymentDtoMock->method('getStatus')->willReturn('EXPIRED');
-        $this->_paymentDtoMock->method('getRawData')->willReturn([
-            'id' => 'pay_123456',
-            'status' => 'EXPIRED'
-        ]);
-        $this->_paymentDtoMock->method('isSucceeded')->willReturn(false);
-        $this->_paymentDtoMock->method('isAuthorized')->willReturn(false);
-        $this->_paymentDtoMock->method('isCanceled')->willReturn(false);
-        $this->_paymentDtoMock->method('isExpired')->willReturn(true);
-        $this->_paymentDtoMock->method('isPending')->willReturn(false);
-
-        // Factory returns the DTO
-        $this->_paymentDtoFactoryMock->method('createFromPaymentObject')->willReturn($this->_paymentDtoMock);
-
-        // Process payment returns failure result
-        $this->_processingResultMock->method('isSuccess')->willReturn(false);
-        $this->_paymentProcessorMock->method('process')->willReturn($this->_processingResultMock);
-
-        // Quote should be restored
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->once())
-            ->method('restoreQuote');
-
-        // Error message should be about expired payment
-        $this
-            ->_messageManagerMock
-            ->expects($this->once())
-            ->method('addErrorMessage');
-
-        // Should redirect to cart
-        $this
-            ->_redirectMock
-            ->expects($this->once())
-            ->method('setPath')
-            ->with('checkout/cart')
-            ->willReturnSelf();
-
-        // Execute controller
-        $result = $this->_completeController->execute();
-        $this->assertSame($this->_redirectMock, $result);
-    }
-
-    /**
-     * Test exception when restoring quote for failed payment
-     */
-    public function testRestoreQuoteExceptionHandling(): void
-    {
-        // Request parameters
-        $params = [
-            'id' => 'pay_123456',
-            'orderId' => '100000123'
-        ];
-        $this->_requestMock->method('getParams')->willReturn($params);
-
-        // Setup redirect
-        $this
-            ->_redirectMock
-            ->method('setHeader')
-            ->willReturnSelf();
-
-        // Mock payment processor is not processing
-        $this->_paymentProcessorMock->method('isProcessing')->willReturn(false);
-
-        // GetPayment service returns a payment
-        $this->_getPaymentServiceMock->method('execute')->willReturn($this->_moneiPaymentMock);
-
-        // Payment DTO configuration - failed payment
-        $this->_paymentDtoMock->method('getId')->willReturn('pay_123456');
-        $this->_paymentDtoMock->method('getOrderId')->willReturn('100000123');
-        $this->_paymentDtoMock->method('getStatus')->willReturn('FAILED');
-        $this->_paymentDtoMock->method('getRawData')->willReturn([
-            'id' => 'pay_123456',
-            'status' => 'FAILED'
-        ]);
-        $this->_paymentDtoMock->method('isSucceeded')->willReturn(false);
-        $this->_paymentDtoMock->method('isAuthorized')->willReturn(false);
-        $this->_paymentDtoMock->method('isCanceled')->willReturn(false);
-        $this->_paymentDtoMock->method('isExpired')->willReturn(false);
-        $this->_paymentDtoMock->method('isPending')->willReturn(false);
-
-        // Factory returns the DTO
-        $this->_paymentDtoFactoryMock->method('createFromPaymentObject')->willReturn($this->_paymentDtoMock);
-
-        // Process payment returns failure result
-        $this->_processingResultMock->method('isSuccess')->willReturn(false);
-        $this->_paymentProcessorMock->method('process')->willReturn($this->_processingResultMock);
-
-        // Quote restoration throws exception
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->once())
-            ->method('restoreQuote')
-            ->willThrowException(new \Exception('Failed to restore quote'));
-
-        // Logger should log the restore quote failure
-        $this
-            ->_loggerMock
-            ->expects($this->once())
-            ->method('error')
-            ->with($this->stringContains('[Complete] Failed to restore quote for order'));
-
-        // Error message for failed payment should still be shown
-        $this
-            ->_messageManagerMock
-            ->expects($this->once())
-            ->method('addErrorMessage');
-
-        // Should redirect to cart
-        $this
-            ->_redirectMock
-            ->expects($this->once())
-            ->method('setPath')
-            ->with('checkout/cart')
-            ->willReturnSelf();
-
-        // Execute controller
-        $result = $this->_completeController->execute();
         $this->assertSame($this->_redirectMock, $result);
     }
 

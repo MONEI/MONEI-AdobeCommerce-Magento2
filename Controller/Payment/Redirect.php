@@ -201,7 +201,7 @@ class Redirect implements HttpGetActionInterface
 
         return $this->resultRedirectFactory->setPath(
             'monei/payment/complete',
-            ['orderId' => $order->getEntityId()]
+            ['id' => $payment->getId()]
         );
     }
 

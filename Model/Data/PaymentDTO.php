@@ -484,10 +484,7 @@ class PaymentDTO
     {
         if (isset($this->rawData['original_payment']) &&
                 method_exists($this->rawData['original_payment'], 'getPaymentMethod')) {
-            $paymentMethod = $this->rawData['original_payment']->getPaymentMethod();
-            if (isset($paymentMethod->type)) {
-                return $paymentMethod->type;
-            }
+            return $this->rawData['original_payment']->getPaymentMethod()?->getMethod();
         }
 
         return null;
