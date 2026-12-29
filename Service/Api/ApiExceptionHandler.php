@@ -24,6 +24,11 @@ use Monei\ApiException;
 class ApiExceptionHandler
 {
     /**
+     * MONEI gives no error code for these refusals, only status 400 and the text.
+     */
+    private const ORDER_HELD_PATTERN = '/^The order ".*" (is pending processing|has already been (authorized|paid))$/';
+
+    /**
      * @var Logger
      */
     private Logger $logger;
@@ -43,6 +48,7 @@ class ApiExceptionHandler
      * @param string $operation The operation name (for context in logs)
      * @param array $context Additional context for logging
      * @return never Always throws an exception
+     * @throws OrderHeld
      * @throws LocalizedException
      */
     public function handle(ApiException $e, string $operation, array $context = []): never
@@ -77,9 +83,10 @@ class ApiExceptionHandler
         // Provide user-friendly error messages based on HTTP status code
         switch ($statusCode) {
             case 400:
-                throw new LocalizedException(
-                    __('Invalid request: %1', $errorMessage)
-                );
+                $phrase = __('Invalid request: %1', $errorMessage);
+                throw preg_match(self::ORDER_HELD_PATTERN, (string) $errorMessage) === 1
+                    ? new OrderHeld($phrase)
+                    : new LocalizedException($phrase);
             case 401:
                 throw new LocalizedException(
                     __('Authentication error: Please check your MONEI API credentials')

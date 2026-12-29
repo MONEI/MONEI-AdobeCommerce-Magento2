@@ -276,3 +276,5 @@
 "MONEI Redirect","Redirección de MONEI"
 "Card","Tarjeta"
 "PayPal","PayPal"
+"This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Este pedido ya tiene un pago, por lo que no se ha iniciado uno nuevo. Contacte con nosotros si no recibe una confirmación."
+"There was a problem processing your payment. Your cart has been restored so you can try again.","Hubo un problema al procesar su pago. Su carrito ha sido restaurado para que pueda intentarlo de nuevo."

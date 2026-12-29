@@ -123,6 +123,7 @@ class CreatePayment extends AbstractApiService implements CreatePaymentInterface
      * @param array $data Payment data including amount, currency, order_id, customer and address details
      *
      * @return Payment Response from the API with payment creation results as Payment object
+     * @throws OrderHeld If another payment of this order is paid, authorized or in progress
      * @throws LocalizedException If payment creation fails
      */
     public function execute(array $data): Payment
