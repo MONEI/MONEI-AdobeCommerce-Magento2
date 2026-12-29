@@ -11,7 +11,6 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Gateway\Command;
 
-use Magento\Framework\Exception\LocalizedException;
 use Magento\Payment\Gateway\Command\ResultInterface;
 use Magento\Payment\Gateway\CommandInterface;
 use Monei\Model\PaymentRefundReason;
@@ -53,10 +52,13 @@ class Refund implements CommandInterface
     /**
      * Execute refund command.
      *
+     * The exception must not be a LocalizedException. For an invoice without a capture transaction, Magento replaces
+     * the text of a LocalizedException with the advice to create an offline credit memo. That returns no money.
+     *
      * @param array $commandSubject Command subject containing payment and amount
      *
      * @return ResultInterface|null
-     * @throws LocalizedException
+     * @throws \RuntimeException
      */
     public function execute(array $commandSubject): ?ResultInterface
     {
@@ -83,7 +85,7 @@ class Refund implements CommandInterface
                 ['order_id' => $order->getIncrementId()]
             );
 
-            throw new LocalizedException(__('Cannot process refund: Monei payment ID is missing.'));
+            throw new \RuntimeException((string) __('Cannot process refund: Monei payment ID is missing.'));
         }
 
         $data = [
@@ -146,7 +148,7 @@ class Refund implements CommandInterface
                 ]
             );
 
-            throw new LocalizedException(__('Error processing refund: %1', $e->getMessage()));
+            throw new \RuntimeException((string) __('Error processing refund: %1', $e->getMessage()), 0, $e);
         }
 
         return null;

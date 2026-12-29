@@ -18,7 +18,6 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Gateway\Command;
 
-use Magento\Framework\Exception\LocalizedException;
 use Magento\Payment\Gateway\Command\CommandPoolInterface;
 use Magento\Payment\Gateway\Command\ResultInterface;
 use Magento\Payment\Gateway\Data\PaymentDataObjectInterface;
@@ -238,7 +237,7 @@ class RefundTest extends TestCase
             ->method('getLastTransId')
             ->willReturn('');
 
-        $this->expectException(LocalizedException::class);
+        $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Cannot process refund: Monei payment ID is missing.');
 
         // Execute the command
@@ -249,7 +248,7 @@ class RefundTest extends TestCase
     }
 
     /**
-     * Test refund with exception from service
+     * Magento hides the text of a LocalizedException when the invoice has no capture transaction
      *
      * @return void
      */
@@ -281,7 +280,7 @@ class RefundTest extends TestCase
             ->method('execute')
             ->willThrowException(new \Exception('API Error'));
 
-        $this->expectException(LocalizedException::class);
+        $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('Error processing refund: API Error');
 
         // Execute the command
