@@ -17,7 +17,7 @@ use Magento\Payment\Block\Info;
 use Magento\Sales\Model\Order\Payment;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Helper\PaymentMethodFormatterInterface;
-use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
+use Monei\MoneiPayment\Service\Api\GetPayment;
 use Monei\MoneiPayment\Service\Logger;
 
 /**
@@ -44,7 +44,7 @@ class Monei extends Info
     /**
      * Service for retrieving payment information from Monei.
      *
-     * @var GetPaymentInterface
+     * @var GetPayment
      */
     private $paymentService;
 
@@ -61,14 +61,14 @@ class Monei extends Info
     /**
      * Constructor.
      *
-     * @param GetPaymentInterface $paymentService
+     * @param GetPayment $paymentService
      * @param Template\Context $context
      * @param Logger $logger
      * @param PaymentMethodFormatterInterface $paymentMethodFormatter
      * @param array $data
      */
     public function __construct(
-        GetPaymentInterface $paymentService,
+        GetPayment $paymentService,
         Template\Context $context,
         Logger $logger,
         PaymentMethodFormatterInterface $paymentMethodFormatter,
@@ -102,8 +102,10 @@ class Monei extends Info
         }
 
         try {
+            // On an admin page, the current store is not the store of the order.
+            $storeId = (int) $payment->getOrder()->getStoreId();
             /** @var Payment $payment */
-            $payment = $this->paymentService->execute($monei_payment_id);
+            $payment = $this->paymentService->execute($monei_payment_id, $storeId);
 
             $paymentData = json_decode(json_encode($payment), true);
             $result = $this->processPaymentMethodData($paymentData['paymentMethod']);
