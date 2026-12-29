@@ -128,6 +128,7 @@ class CancelTest extends TestCase
         $orderMock = $this->createMock(Order::class);
         $orderMock->method('getPayment')->willReturn($this->_orderPaymentMock);
         $orderMock->method('getStoreId')->willReturn(7);
+        $orderMock->method('getData')->with('monei_payment_id')->willReturn('pay_123456');
         $this->_orderRepositoryMock->method('get')->willReturn($orderMock);
 
         $this->_contextMock = $this->createMock(Context::class);
@@ -232,7 +233,8 @@ class CancelTest extends TestCase
 
         // Setup the request with all required parameters
         $this->_requestMock->method('getParams')->willReturn([
-            'payment_id' => $paymentId,
+            // Not the payment of the order: the request must not choose the payment.
+            'payment_id' => 'pay_of_another_order',
             'cancellation_reason' => $cancellationReason,
             'order_id' => $orderId
         ]);

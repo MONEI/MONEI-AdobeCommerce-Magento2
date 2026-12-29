@@ -19,6 +19,7 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Serialize\SerializerInterface;
 use Magento\Sales\Api\OrderManagementInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
+use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\CancelPaymentInterface;
 use Psr\Log\LoggerInterface;
@@ -108,11 +109,8 @@ class Cancel extends Action
 
         /** @var Json $resultJson */
         $resultJson = $this->resultJsonFactory->create();
-        if (!isset($params['payment_id']) || !isset($params['cancellation_reason']) || !isset($params['order_id'])) {
+        if (!isset($params['cancellation_reason']) || !isset($params['order_id'])) {
             $missingParams = [];
-            if (!isset($params['payment_id'])) {
-                $missingParams[] = 'payment_id';
-            }
             if (!isset($params['cancellation_reason'])) {
                 $missingParams[] = 'cancellation_reason';
             }
@@ -145,10 +143,12 @@ class Cancel extends Action
         }
 
         try {
+            // The payment and the store come from the order, so a request cannot cancel the payment of another order.
+            $order = $this->orderRepository->get((int) $params['order_id']);
             $data = [
-                'payment_id' => $params['payment_id'],
+                'payment_id' => $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID),
                 'cancellation_reason' => $params['cancellation_reason'],
-                'store_id' => (int) $this->orderRepository->get((int) $params['order_id'])->getStoreId(),
+                'store_id' => (int) $order->getStoreId(),
             ];
             $response = $this->cancelPaymentService->execute($data);
 
@@ -157,7 +157,7 @@ class Cancel extends Action
                 '[AdminCancel] Processing payment cancellation',
                 [
                     'order_id' => $params['order_id'],
-                    'payment_id' => $params['payment_id'],
+                    'payment_id' => $data['payment_id'],
                     'response' => $response
                 ]
             );
