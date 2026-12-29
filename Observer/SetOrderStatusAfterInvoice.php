@@ -59,6 +59,11 @@ class SetOrderStatusAfterInvoice implements ObserverInterface
         $order = $observer->getOrder();
         $invoice = $observer->getInvoice();
 
+        // InvoiceService invoices a paid order on hold and keeps the hold. A save here would release it.
+        if ($order->getActionFlag(Order::ACTION_FLAG_UNHOLD) === false) {
+            return;
+        }
+
         // Only proceed if this is a Monei payment and the invoice is paid
         if (null !== $order->getData('monei_payment_id') && true === $invoice->getIsPaid()) {
             $confirmedStatus = $this->moduleConfig->getConfirmedStatus((int) $order->getStoreId())
