@@ -19,6 +19,7 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Serialize\SerializerInterface;
 use Magento\Sales\Api\OrderManagementInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
+use Magento\Sales\Model\OrderFactory;
 use Monei\MoneiPayment\Api\Data\OrderInterface as MoneiOrderInterface;
 use Monei\MoneiPayment\Api\Data\PaymentInfoInterface;
 use Monei\MoneiPayment\Api\Service\CancelPaymentInterface;
@@ -67,6 +68,11 @@ class Cancel extends Action
     private $serializer;
 
     /**
+     * @var OrderFactory
+     */
+    private OrderFactory $orderFactory;
+
+    /**
      * Constructor for Cancel controller.
      *
      * @param Context $context
@@ -76,6 +82,7 @@ class Cancel extends Action
      * @param OrderRepositoryInterface $orderRepository
      * @param LoggerInterface $logger
      * @param SerializerInterface $serializer
+     * @param OrderFactory $orderFactory
      */
     public function __construct(
         Context $context,
@@ -84,7 +91,8 @@ class Cancel extends Action
         OrderManagementInterface $orderManagement,
         OrderRepositoryInterface $orderRepository,
         LoggerInterface $logger,
-        SerializerInterface $serializer
+        SerializerInterface $serializer,
+        OrderFactory $orderFactory
     ) {
         parent::__construct($context);
         $this->resultJsonFactory = $resultJsonFactory;
@@ -93,6 +101,7 @@ class Cancel extends Action
         $this->orderRepository = $orderRepository;
         $this->logger = $logger;
         $this->serializer = $serializer;
+        $this->orderFactory = $orderFactory;
     }
 
     /**
@@ -144,7 +153,11 @@ class Cancel extends Action
 
         try {
             // The payment and the store come from the order, so a request cannot cancel the payment of another order.
-            $order = $this->orderRepository->get((int) $params['order_id']);
+            // Not through the repository: it keeps this copy, and MONEI's callback can cancel the order during the call
+            // to MONEI. The cancel below would then see the old state and return the stock a second time.
+            $order = $this->orderFactory->create();
+            // @phpstan-ignore-next-line
+            $order->load((int) $params['order_id']);
             $data = [
                 'payment_id' => $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID),
                 'cancellation_reason' => $params['cancellation_reason'],

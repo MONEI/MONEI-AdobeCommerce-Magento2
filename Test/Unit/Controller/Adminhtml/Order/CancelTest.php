@@ -28,6 +28,7 @@ use Magento\Sales\Api\OrderManagementInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
 use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Payment as OrderPayment;
+use Magento\Sales\Model\OrderFactory;
 use Monei\Model\Payment;
 use Monei\MoneiPayment\Api\Service\CancelPaymentInterface;
 use Monei\MoneiPayment\Controller\Adminhtml\Order\Cancel;
@@ -106,6 +107,11 @@ class CancelTest extends TestCase
     private $_orderPaymentMock;
 
     /**
+     * @var OrderFactory|MockObject
+     */
+    private $_orderFactoryMock;
+
+    /**
      * Set up test environment
      *
      * @return void
@@ -130,6 +136,9 @@ class CancelTest extends TestCase
         $orderMock->method('getStoreId')->willReturn(7);
         $orderMock->method('getData')->with('monei_payment_id')->willReturn('pay_123456');
         $this->_orderRepositoryMock->method('get')->willReturn($orderMock);
+        $orderMock->method('load')->willReturnSelf();
+        $this->_orderFactoryMock = $this->createMock(OrderFactory::class);
+        $this->_orderFactoryMock->method('create')->willReturn($orderMock);
 
         $this->_contextMock = $this->createMock(Context::class);
         $this->_contextMock->method('getRequest')->willReturn($this->_requestMock);
@@ -147,7 +156,8 @@ class CancelTest extends TestCase
                 'orderManagement' => $this->_orderManagementMock,
                 'orderRepository' => $this->_orderRepositoryMock,
                 'logger' => $this->_loggerMock,
-                'serializer' => $this->_serializerMock
+                'serializer' => $this->_serializerMock,
+                'orderFactory' => $this->_orderFactoryMock
             ]
         );
     }
@@ -187,7 +197,8 @@ class CancelTest extends TestCase
                 $this->_orderManagementMock,
                 $this->_orderRepositoryMock,
                 $this->_loggerMock,
-                $this->_serializerMock
+                $this->_serializerMock,
+                $this->_orderFactoryMock
             ])
             ->onlyMethods(['getUrl'])
             ->getMock();
@@ -285,7 +296,8 @@ class CancelTest extends TestCase
                 $this->_orderManagementMock,
                 $this->_orderRepositoryMock,
                 $this->_loggerMock,
-                $this->_serializerMock
+                $this->_serializerMock,
+                $this->_orderFactoryMock
             ])
             ->onlyMethods(['getUrl'])
             ->getMock();
@@ -350,7 +362,8 @@ class CancelTest extends TestCase
                 $this->_orderManagementMock,
                 $this->_orderRepositoryMock,
                 $this->_loggerMock,
-                $this->_serializerMock
+                $this->_serializerMock,
+                $this->_orderFactoryMock
             ])
             ->onlyMethods(['getUrl'])
             ->getMock();
@@ -438,7 +451,8 @@ class CancelTest extends TestCase
                 $this->_orderManagementMock,
                 $this->_orderRepositoryMock,
                 $this->_loggerMock,
-                $this->_serializerMock
+                $this->_serializerMock,
+                $this->_orderFactoryMock
             ])
             ->onlyMethods(['getUrl'])
             ->getMock();
@@ -537,7 +551,8 @@ class CancelTest extends TestCase
                 $this->_orderManagementMock,
                 $this->_orderRepositoryMock,
                 $this->_loggerMock,
-                $this->_serializerMock
+                $this->_serializerMock,
+                $this->_orderFactoryMock
             ])
             ->onlyMethods(['getUrl'])
             ->getMock();
@@ -558,5 +573,48 @@ class CancelTest extends TestCase
 
         $result = $this->_controller->execute();
         $this->assertInstanceOf(Json::class, $result);
+    }
+
+    /**
+     * Bug: the repository kept the order that was read before the call to MONEI. When MONEI's callback canceled the
+     * order during this call, Magento canceled the old copy again and returned the stock a second time.
+     */
+    public function testTheRepositoryDoesNotKeepTheOrderFromBeforeTheMoneiCall(): void
+    {
+        $this->_requestMock->method('getParams')->willReturn([
+            'cancellation_reason' => 'requested_by_customer',
+            'order_id' => '7',
+        ]);
+        $isOrderKept = false;
+        $wasKeptAtCancel = null;
+        $repository = $this->createMock(OrderRepositoryInterface::class);
+        $repository->method('get')->willReturnCallback(function () use (&$isOrderKept) {
+            $isOrderKept = true;
+            return $this->createMock(Order::class);
+        });
+        $this->_orderManagementMock->expects($this->once())->method('cancel')
+            ->willReturnCallback(function () use (&$isOrderKept, &$wasKeptAtCancel) {
+                $wasKeptAtCancel = $isOrderKept;
+                return false;
+            });
+        $this->_resultJsonMock->method('setData')->willReturnSelf();
+        $controller = $this->getMockBuilder(Cancel::class)
+            ->setConstructorArgs([
+                $this->_contextMock,
+                $this->_resultJsonFactoryMock,
+                $this->_cancelPaymentServiceMock,
+                $this->_orderManagementMock,
+                $repository,
+                $this->_loggerMock,
+                $this->_serializerMock,
+                $this->_orderFactoryMock
+            ])
+            ->onlyMethods(['getUrl'])
+            ->getMock();
+
+        $controller->execute();
+
+        // Not in the callback: the controller catches each exception, a failed assertion too.
+        $this->assertFalse($wasKeptAtCancel);
     }
 }
