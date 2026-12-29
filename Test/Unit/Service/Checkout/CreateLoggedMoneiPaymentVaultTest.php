@@ -22,6 +22,7 @@ use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Api\Service\GetPaymentInterface;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
 use Monei\MoneiPayment\Service\Checkout\CreateLoggedMoneiPaymentVault;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Test\Unit\Stubs\Quote as QuoteStub;
@@ -275,6 +276,46 @@ class CreateLoggedMoneiPaymentVaultTest extends TestCase
             ->willReturn($this->createMock(Payment::class));
 
         $this->createVaultPaymentService->execute('123456', 'token_hash_123');
+    }
+
+    /**
+     * Bug: the service hides that the result is unknown, and the saved card page gives the cart back for a card that
+     * MONEI can have charged.
+     */
+    public function testAnUnknownResultReachesTheSavedCardPage(): void
+    {
+        $this->checkoutSessionMock->method('getQuote')->willReturn($this->quoteMock);
+        $this->quoteMock->method('getId')->willReturn('123456');
+        $this->quoteMock->method('getCustomerId')->willReturn(1);
+        $this->quoteMock->method('getReservedOrderId')->willReturn('000000123');
+        $this->quoteMock->method('getBillingAddress')->willReturn($this->quoteAddressMock);
+        $this->paymentTokenMock->method('getEntityId')->willReturn(1);
+        $this->tokenManagementMock->method('getByPublicHash')->willReturn($this->paymentTokenMock);
+        $this->createPaymentMock->method('execute')->willThrowException(new OutcomeUnknown(__('timeout')));
+
+        $this->expectException(OutcomeUnknown::class);
+
+        $this->createVaultPaymentService->execute('123456', 'token_hash_123');
+    }
+
+    /**
+     * Bug: the card is charged, the payment ID cannot be saved to the quote, and the buyer is told to pay again.
+     */
+    public function testAFailedSaveOfTheQuoteDoesNotFailAChargedPayment(): void
+    {
+        $this->checkoutSessionMock->method('getQuote')->willReturn($this->quoteMock);
+        $this->quoteMock->method('getId')->willReturn('123456');
+        $this->quoteMock->method('getCustomerId')->willReturn(1);
+        $this->quoteMock->method('getReservedOrderId')->willReturn('000000123');
+        $this->quoteMock->method('getBillingAddress')->willReturn($this->quoteAddressMock);
+        $this->paymentTokenMock->method('getEntityId')->willReturn(1);
+        $this->tokenManagementMock->method('getByPublicHash')->willReturn($this->paymentTokenMock);
+        $this->createPaymentMock->method('execute')->willReturn(new Payment(['id' => 'pay_1']));
+        $this->quoteRepositoryMock->method('save')->willThrowException(new \TypeError('An observer of the save failed'));
+
+        $result = $this->createVaultPaymentService->execute('123456', 'token_hash_123');
+
+        $this->assertSame('pay_1', $result['payment_id']);
     }
 
     /**

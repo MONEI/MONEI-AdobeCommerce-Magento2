@@ -49,6 +49,7 @@ class ApiExceptionHandler
      * @param array $context Additional context for logging
      * @return never Always throws an exception
      * @throws OrderHeld
+     * @throws OutcomeUnknown
      * @throws LocalizedException
      */
     public function handle(ApiException $e, string $operation, array $context = []): never
@@ -119,13 +120,14 @@ class ApiExceptionHandler
             case 502:
             case 503:
             case 504:
-                throw new LocalizedException(
+                throw new OutcomeUnknown(
                     __('MONEI payment service is currently unavailable. Please try again later.')
                 );
             default:
-                throw new LocalizedException(
-                    __($errorMessage)
-                );
+                // Code 0 is a transport error, 408 a timeout, and 200 an answer that the SDK cannot read.
+                throw $statusCode > 400 && $statusCode < 500 && $statusCode !== 408
+                    ? new LocalizedException(__($errorMessage))
+                    : new OutcomeUnknown(__($errorMessage));
         }
     }
 }

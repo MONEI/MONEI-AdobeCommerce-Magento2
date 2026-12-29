@@ -28,6 +28,7 @@ use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Model\Config\Source\TypeOfPayment;
 use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
@@ -542,6 +543,20 @@ class CreatePaymentTest extends TestCase
     }
 
     /**
+     * Bug: MONEI created the payment, the code that reads the answer fails with a PHP error, and the checkout treats
+     * the payment as refused.
+     */
+    public function testAnUnreadableAnswerIsAnUnknownOutcome(): void
+    {
+        $this->_paymentsApiMock->method('create')
+            ->willThrowException(new \TypeError('Unexpected value in the answer'));
+
+        $this->expectException(OutcomeUnknown::class);
+
+        $this->_createPaymentService->execute($this->linkedPaymentData());
+    }
+
+    /**
      * Bug: the agent create path changes the request of ordinary checkout (the order page redirect, camelCase keys):
      * the configured AUTH is lost, metadata keys stop being snake-cased, or agent fields leak in.
      */
@@ -626,6 +641,7 @@ class CreatePaymentTest extends TestCase
             ]);
             $this->fail('The payment was created with a wrong API key format.');
         } catch (LocalizedException $e) {
+            $this->assertNotInstanceOf(OutcomeUnknown::class, $e, 'Nothing was sent to MONEI.');
             $log = implode("\n", $this->logLines);
             foreach ([$e->getMessage(), $log] as $text) {
                 $this->assertStringContainsString('The MONEI API key has a character that is not allowed', $text);

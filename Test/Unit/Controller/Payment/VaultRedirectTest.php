@@ -1,8 +1,6 @@
 <?php
 
 /**
- * Test for VaultRedirect controller
- *
  * php version 8.1
  * @author    Monei <support@monei.com>
  * @copyright 2023 Monei
@@ -13,17 +11,17 @@ declare(strict_types=1);
 
 namespace Monei\MoneiPayment\Test\Unit\Controller\Payment;
 
-use Magento\Checkout\Model\Session as CheckoutSession;
 use Magento\Customer\Model\Session as CustomerSession;
 use Magento\Framework\App\RequestInterface;
 use Magento\Framework\Controller\Result\Redirect;
 use Magento\Framework\Data\Form\FormKey\Validator as FormKeyValidator;
 use Magento\Framework\Exception\LocalizedException;
-use Magento\Framework\Message\ManagerInterface;
-use Magento\Quote\Model\Quote;
-use Magento\Sales\Api\Data\OrderInterface;
+use Magento\Sales\Model\Order;
 use Monei\MoneiPayment\Api\Service\Checkout\CreateLoggedMoneiPaymentVaultInterface;
 use Monei\MoneiPayment\Controller\Payment\VaultRedirect;
+use Monei\MoneiPayment\Service\Api\OrderHeld;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
+use Monei\MoneiPayment\Test\Unit\Service\Checkout\CartRecoveryFixture;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
@@ -33,272 +31,165 @@ use Psr\Log\LoggerInterface;
  */
 class VaultRedirectTest extends TestCase
 {
-    /**
-     * VaultRedirect controller instance
-     *
-     * @var VaultRedirect
-     */
-    private $_vaultRedirectController;
+    use CartRecoveryFixture;
 
     /**
-     * Customer session mock
-     *
-     * @var MockObject|CustomerSession
+     * @var CreateLoggedMoneiPaymentVaultInterface|MockObject
      */
-    private $_customerSessionMock;
+    private $createPayment;
 
     /**
-     * Checkout session mock
-     *
-     * @var MockObject|CheckoutSession
+     * @var bool
      */
-    private $_checkoutSessionMock;
+    private bool $hasValidFormKey = true;
 
     /**
-     * Create logged Monei payment vault mock
-     *
-     * @var MockObject|CreateLoggedMoneiPaymentVaultInterface
-     */
-    private $_createLoggedMoneiPaymentVaultMock;
-
-    /**
-     * Form key validator mock
-     *
-     * @var MockObject|FormKeyValidator
-     */
-    private $_formKeyValidatorMock;
-
-    /**
-     * Logger mock
-     *
-     * @var MockObject|LoggerInterface
-     */
-    private $_loggerMock;
-
-    /**
-     * Redirect mock
-     *
-     * @var MockObject|Redirect
-     */
-    private $_redirectMock;
-
-    /**
-     * Message manager mock
-     *
-     * @var MockObject|ManagerInterface
-     */
-    private $_messageManagerMock;
-
-    /**
-     * Request mock
-     *
-     * @var MockObject|RequestInterface
-     */
-    private $_requestMock;
-
-    /**
-     * Order mock
-     *
-     * @var MockObject|OrderInterface
-     */
-    private $_orderMock;
-
-    /**
-     * Set up test environment
-     *
      * @return void
      */
     protected function setUp(): void
     {
-        $this->_customerSessionMock = $this->createMock(CustomerSession::class);
-        $this->_checkoutSessionMock = $this->createMock(CheckoutSession::class);
-        $this->_createLoggedMoneiPaymentVaultMock = $this->createMock(CreateLoggedMoneiPaymentVaultInterface::class);
-        $this->_formKeyValidatorMock = $this->createMock(FormKeyValidator::class);
-        $this->_loggerMock = $this->createMock(LoggerInterface::class);
-        $this->_redirectMock = $this->createMock(Redirect::class);
-        $this->_messageManagerMock = $this->createMock(ManagerInterface::class);
-        $this->_requestMock = $this->createMock(RequestInterface::class);
-        $this->_orderMock = $this->createMock(OrderInterface::class);
+        $this->createPayment = $this->createMock(CreateLoggedMoneiPaymentVaultInterface::class);
+    }
 
-        $this->_vaultRedirectController = new VaultRedirect(
-            $this->_customerSessionMock,
-            $this->_checkoutSessionMock,
-            $this->_createLoggedMoneiPaymentVaultMock,
-            $this->_formKeyValidatorMock,
-            $this->_loggerMock,
-            $this->_redirectMock,
-            $this->_messageManagerMock,
-            $this->_requestMock
+    /**
+     * Bug: a created payment without a redirect address counts as failed, and the buyer whose card is charged gets
+     * the cart back.
+     *
+     * @dataProvider createdPaymentProvider
+     */
+    public function testACreatedPaymentSendsTheBuyerOn(?string $redirectUrl, array $expected): void
+    {
+        $this->createPayment->method('execute')->with('77', 'hash')
+            ->willReturn(['success' => true, 'payment_id' => 'pay_1', 'redirect_url' => $redirectUrl]);
+
+        $this->assertSame($expected, $this->payWithSavedCard($this->sessionOrder('monei_cc_vault')));
+        $this->assertSame([], $this->savedStates);
+        $this->assertSame([], $this->shown);
+    }
+
+    /**
+     * @return array
+     */
+    public static function createdPaymentProvider(): array
+    {
+        return [
+            'redirect' => ['https://secure.monei.com/pay_1', ['https://secure.monei.com/pay_1']],
+            'no redirect' => [null, ['monei/payment/complete', ['id' => 'pay_1']]],
+        ];
+    }
+
+    /**
+     * Bug: MONEI charges a saved card when it creates the payment. After a timeout or for a paid order, the buyer got
+     * the cart back and paid a second time.
+     *
+     * @dataProvider failureProvider
+     */
+    public function testTheCartComesBackOnlyAfterAClearRefusal(
+        LocalizedException $failure,
+        string $path,
+        array $savedStates,
+        string $text
+    ): void {
+        $this->createPayment->method('execute')->willThrowException($failure);
+
+        $this->assertSame([$path], $this->payWithSavedCard($this->sessionOrder('monei_cc_vault')));
+        $this->assertSame($savedStates, $this->savedStates);
+        $this->assertSame([$text], $this->shown);
+    }
+
+    /**
+     * @return array
+     */
+    public static function failureProvider(): array
+    {
+        return [
+            'clear refusal' => [
+                new LocalizedException(__('Validation error: token')),
+                'checkout/cart',
+                [Order::STATE_CANCELED],
+                'There was a problem processing your payment. Your cart has been restored so you can try again.',
+            ],
+            'unknown result' => [
+                new OutcomeUnknown(__('timeout')),
+                'checkout/onepage/success',
+                [],
+                'We could not confirm your payment. Do not pay again. '
+                    . 'Contact us if you do not receive a confirmation.',
+            ],
+            'a payment holds the order' => [
+                new OrderHeld(__('held')),
+                'checkout/onepage/success',
+                [],
+                'This order already has a payment, so no new payment was started. '
+                    . 'Contact us if you do not receive a confirmation.',
+            ],
+        ];
+    }
+
+    /**
+     * Bug: a request without the form key, which another site can send, or for an order of another payment method
+     * charges the saved card or cancels the order.
+     *
+     * @dataProvider refusedRequestProvider
+     */
+    public function testARefusedRequestChangesNothing(string $method, bool $hasValidFormKey, string $text): void
+    {
+        $this->hasValidFormKey = $hasValidFormKey;
+        $this->createPayment->expects($this->never())->method('execute');
+
+        $this->assertSame(['checkout/cart'], $this->payWithSavedCard($this->sessionOrder($method)));
+        $this->assertSame([], $this->savedStates);
+        $this->assertSame([$text], $this->shown);
+    }
+
+    /**
+     * @return array
+     */
+    public static function refusedRequestProvider(): array
+    {
+        return [
+            'no form key' => ['monei_cc_vault', false, 'Invalid form key. Please refresh the page and try again.'],
+            'another payment method' =>
+                ['banktransfer', true, 'No order found. Please return to checkout and try again.'],
+        ];
+    }
+
+    /**
+     * @param Order $order
+     * @return array The target of the redirect
+     */
+    private function payWithSavedCard(Order $order): array
+    {
+        $recovery = $this->cartRecovery(Order::STATE_NEW);
+        $this->orderLockIsFree();
+        $this->session->method('getLastRealOrder')->willReturn($order);
+        $this->session->method('restoreQuote')->willReturn(true);
+        $formKeyValidator = $this->createMock(FormKeyValidator::class);
+        $formKeyValidator->method('validate')->willReturn($this->hasValidFormKey);
+        $request = $this->createMock(RequestInterface::class);
+        $request->method('getParam')->with('public_hash')->willReturn('hash');
+        $target = [];
+        $redirect = $this->createMock(Redirect::class);
+        foreach (['setPath', 'setUrl'] as $method) {
+            $redirect->method($method)->willReturnCallback(function (...$arguments) use (&$target, $redirect) {
+                $target = array_values(array_filter($arguments));
+                return $redirect;
+            });
+        }
+
+        $page = new VaultRedirect(
+            $this->createMock(CustomerSession::class),
+            $this->session,
+            $this->createPayment,
+            $formKeyValidator,
+            $this->createMock(LoggerInterface::class),
+            $redirect,
+            $this->messages,
+            $request,
+            $recovery
         );
-    }
+        $this->assertSame($redirect, $page->execute());
 
-    /**
-     * Test execute method with successful payment processing
-     *
-     * @return void
-     */
-    public function testExecuteSuccessful(): void
-    {
-        $publicHash = 'test_public_hash';
-        $quoteId = '123';
-        $entityId = 456;
-        $paymentId = 'pay_abc123';
-        $redirectUrl = 'https://monei.com/payment/12345';
-        $orderId = '000000123';
-
-        // Setup request params
-        $this
-            ->_requestMock
-            ->expects($this->once())
-            ->method('getParam')
-            ->with('public_hash')
-            ->willReturn($publicHash);
-
-        // Setup form key validation
-        $this
-            ->_formKeyValidatorMock
-            ->expects($this->once())
-            ->method('validate')
-            ->with($this->_requestMock)
-            ->willReturn(true);
-
-        // Setup last real order
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->atLeastOnce())
-            ->method('getLastRealOrder')
-            ->willReturn($this->_orderMock);
-
-        $this
-            ->_orderMock
-            ->expects($this->once())
-            ->method('getEntityId')
-            ->willReturn($entityId);
-
-        $this
-            ->_orderMock
-            ->expects($this->once())
-            ->method('getQuoteId')
-            ->willReturn($quoteId);
-
-        $this
-            ->_orderMock
-            ->expects($this->once())
-            ->method('getIncrementId')
-            ->willReturn($orderId);
-
-        // Setup payment processor expectations
-        $this
-            ->_createLoggedMoneiPaymentVaultMock
-            ->expects($this->once())
-            ->method('execute')
-            ->with($quoteId, $publicHash)
-            ->willReturn([
-                'success' => true,
-                'payment_id' => $paymentId,
-                'redirect_url' => $redirectUrl
-            ]);
-
-        // Setup session to store payment ID using magic method
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->once())
-            ->method('__call')
-            ->with('setLastMoneiPaymentId', [$paymentId]);
-
-        // Setup logger for info
-        $this
-            ->_loggerMock
-            ->expects($this->once())
-            ->method('info')
-            ->with('[Vault] Payment created successfully', [
-                'order_id' => $orderId,
-                'payment_id' => $paymentId,
-            ]);
-
-        // Setup redirect expectations
-        $this
-            ->_redirectMock
-            ->expects($this->once())
-            ->method('setUrl')
-            ->with($redirectUrl)
-            ->willReturnSelf();
-
-        $result = $this->_vaultRedirectController->execute();
-
-        $this->assertSame($this->_redirectMock, $result);
-    }
-
-    /**
-     * Test execute method with error during payment processing
-     *
-     * @return void
-     */
-    public function testExecuteWithError(): void
-    {
-        // Setup request params
-        $this
-            ->_requestMock
-            ->expects($this->once())
-            ->method('getParam')
-            ->with('public_hash')
-            ->willReturn('test_public_hash');
-
-        // Setup form key validation
-        $this
-            ->_formKeyValidatorMock
-            ->expects($this->once())
-            ->method('validate')
-            ->with($this->_requestMock)
-            ->willReturn(true);
-
-        // Setup last real order to return null
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->atLeastOnce())
-            ->method('getLastRealOrder')
-            ->willReturn(null);
-
-        // Setup message manager for error
-        $this
-            ->_messageManagerMock
-            ->expects($this->once())
-            ->method('addErrorMessage')
-            ->with('No order found. Please return to checkout and try again.');
-
-        // Setup logger for critical error
-        $this
-            ->_loggerMock
-            ->expects($this->once())
-            ->method('critical')
-            ->with(
-                '[Vault] Redirect error: No order found. Please return to checkout and try again.',
-                $this->anything()
-            );
-
-        // Setup logger for info about quote restoration
-        $this
-            ->_loggerMock
-            ->expects($this->once())
-            ->method('info')
-            ->with('[Vault] Restored quote');
-
-        // Setup session restore quote
-        $this
-            ->_checkoutSessionMock
-            ->expects($this->once())
-            ->method('restoreQuote');
-
-        // Setup redirect expectations
-        $this
-            ->_redirectMock
-            ->expects($this->once())
-            ->method('setPath')
-            ->with('checkout/cart', [])
-            ->willReturnSelf();
-
-        $result = $this->_vaultRedirectController->execute();
-
-        $this->assertSame($this->_redirectMock, $result);
+        return $target;
     }
 }

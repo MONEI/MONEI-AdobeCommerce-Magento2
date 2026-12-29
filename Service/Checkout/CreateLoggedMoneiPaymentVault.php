@@ -188,7 +188,16 @@ class CreateLoggedMoneiPaymentVault extends AbstractCheckoutService implements C
             CreatePayment::storePaymentMode($result, $quote->getPayment());
 
             // Save payment ID to quote for future reference
-            $this->savePaymentIdToQuote($quote, $paymentId);
+            try {
+                $this->savePaymentIdToQuote($quote, $paymentId);
+            } catch (\Throwable $e) {
+                // The card is charged, so the buyer must not pay again because of this save.
+                $this->logger->critical('[VaultCheckout] The payment ID was not saved to the quote', [
+                    'payment_id' => $paymentId,
+                    'quote_id' => $quote->getId(),
+                    'error' => $e->getMessage()
+                ]);
+            }
 
             // Return in the format expected by VaultRedirect.php controller
             return [

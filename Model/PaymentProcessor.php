@@ -480,7 +480,7 @@ class PaymentProcessor implements PaymentProcessorInterface
         try {
             // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid
             if ($order->getState() === Order::STATE_PROCESSING
-                && !($this->isStoredStatusPending($order) && $order->canInvoice())) {
+                && !($this->isStoredStatus($order, Status::PENDING) && $order->canInvoice())) {
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -503,7 +503,7 @@ class PaymentProcessor implements PaymentProcessorInterface
                     $paymentId
                 ));
 
-                $stockToTake = $this->restoreCancelledOrder($order);
+                $stockToTake = $this->restoreCancelledOrder($order, $payment);
             }
 
             // Update payment information first
@@ -582,13 +582,14 @@ class PaymentProcessor implements PaymentProcessorInterface
     }
 
     /**
-     * Restore a cancelled order when payment actually succeeded
+     * Restore a cancelled order that has a payment
      * Follows Stripe's approach for handling race conditions
      *
      * @param OrderInterface $order
+     * @param PaymentDTO $payment
      * @return array The stock the cancel released, for RestoredOrderStock::take()
      */
-    private function restoreCancelledOrder(OrderInterface $order): array
+    private function restoreCancelledOrder(OrderInterface $order, PaymentDTO $payment): array
     {
         // Reset order state to allow processing
         $order->setState(Order::STATE_NEW);
@@ -605,9 +606,9 @@ class PaymentProcessor implements PaymentProcessorInterface
         }
 
         // Document the restoration
-        $order->addCommentToStatusHistory(
-            __('Order restored: Payment confirmed as successful by MONEI callback after order was cancelled.')
-        );
+        $order->addCommentToStatusHistory($payment->isSucceeded()
+            ? __('Order restored: Payment confirmed as successful by MONEI callback after order was cancelled.')
+            : __('Order restored: MONEI has a payment for it (%1) after the order was cancelled.', $payment->getStatus()));
 
         $this->logger->info(sprintf(
             '[Payment] Order %s restored from CANCELED to NEW',
@@ -746,7 +747,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             // Check if order is already processed
             if ($order->getState() === Order::STATE_PROCESSING) {
                 // Else the capture's SUCCEEDED reads as a PENDING order's payment and invoices it a second time
-                if ($this->isStoredStatusPending($order)) {
+                if ($this->isStoredStatus($order, Status::PENDING)) {
                     $this->updatePaymentInformation($order, $payment);
                     $this->orderRepository->save($order);
                 }
@@ -759,9 +760,29 @@ class PaymentProcessor implements PaymentProcessorInterface
                 return true;
             }
 
+            // A cancel after the authorization is the merchant's decision: a reload of the complete page or a repeated
+            // callback must not reopen the order.
+            if ($order->getState() === Order::STATE_CANCELED
+                && $order->getData(MoneiOrderInterface::ATTR_FIELD_MONEI_PAYMENT_ID) === $paymentId
+                && $this->isStoredStatus($order, Status::AUTHORIZED)
+            ) {
+                $this->logger->info(sprintf(
+                    '[Payment] Order %s stays canceled, its payment %s was authorized before the cancel',
+                    $incrementId,
+                    $paymentId
+                ));
+
+                return true;
+            }
+
             if (!$this->verifyPaymentAmount($order, $payment)) {
                 return true;
             }
+
+            // Without this, the items stay canceled and the order can never be invoiced.
+            $stockToTake = $order->getState() === Order::STATE_CANCELED
+                ? $this->restoreCancelledOrder($order, $payment)
+                : [];
 
             // Update payment information
             $this->updatePaymentInformation($order, $payment);
@@ -794,6 +815,7 @@ class PaymentProcessor implements PaymentProcessorInterface
 
             // After saving the order, check for newly added history entries
             $this->orderRepository->save($order);
+            $this->takeRestoredStock($order, $stockToTake);
             $this->markExistingCaptureHistoryAsNotified($order);
 
             $this->logger->info(sprintf(
@@ -934,6 +956,17 @@ class PaymentProcessor implements PaymentProcessorInterface
                 return true;
             }
 
+            // The payment holds no money yet. If the buyer pays, SUCCEEDED or AUTHORIZED restores the order.
+            if ($order->getState() === Order::STATE_CANCELED) {
+                $this->logger->info(sprintf(
+                    '[Payment] Order %s stays canceled, payment %s is pending',
+                    $incrementId,
+                    $paymentId
+                ));
+
+                return true;
+            }
+
             if (!$this->verifyPaymentAmount($order, $payment)) {
                 return true;
             }
@@ -1032,17 +1065,18 @@ class PaymentProcessor implements PaymentProcessorInterface
     }
 
     /**
-     * Check whether the last MONEI status stored for the order is PENDING
+     * Check the last MONEI status stored for the order
      *
      * @param OrderInterface $order
+     * @param string $status
      * @return bool
      */
-    private function isStoredStatusPending(OrderInterface $order): bool
+    private function isStoredStatus(OrderInterface $order, string $status): bool
     {
         $orderPayment = $order->getPayment();
         $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
 
-        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === Status::PENDING;
+        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === $status;
     }
 
     /**

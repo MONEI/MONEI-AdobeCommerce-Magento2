@@ -278,3 +278,6 @@
 "PayPal","PayPal"
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","Este pedido ya tiene un pago, por lo que no se ha iniciado uno nuevo. Contacte con nosotros si no recibe una confirmación."
 "There was a problem processing your payment. Your cart has been restored so you can try again.","Hubo un problema al procesar su pago. Su carrito ha sido restaurado para que pueda intentarlo de nuevo."
+"This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","Este pedido ya tiene un pago, por lo que no se ha cancelado. Contacte con nosotros si no recibe una confirmación."
+"We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","No hemos podido confirmar su pago. No vuelva a pagar. Contacte con nosotros si no recibe una confirmación."
+"Order restored: MONEI has a payment for it (%1) after the order was cancelled.","Pedido restaurado: MONEI tiene un pago para él (%1) después de que se cancelara el pedido."

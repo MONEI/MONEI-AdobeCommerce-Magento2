@@ -14,22 +14,17 @@ namespace Monei\MoneiPayment\Controller\Payment;
 use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\Controller\Result\Redirect as MagentoRedirect;
-use Magento\Framework\Exception\LocalizedException;
-use Magento\Framework\Message\ManagerInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Magento\Sales\Api\OrderPaymentRepositoryInterface;
-use Magento\Sales\Api\OrderRepositoryInterface;
-use Magento\Sales\Model\Order;
 use Magento\Sales\Model\Order\Address;
 use Magento\Store\Model\StoreManagerInterface;
 use Monei\Model\Payment;
 use Monei\Model\PaymentNextAction;
-use Monei\MoneiPayment\Api\LockManagerInterface;
 use Monei\MoneiPayment\Api\Service\CreatePaymentInterface;
 use Monei\MoneiPayment\Api\Service\Customer\CustomerServiceInterface;
 use Monei\MoneiPayment\Model\Payment\Monei;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
-use Monei\MoneiPayment\Service\Api\OrderHeld;
+use Monei\MoneiPayment\Service\Checkout\CartRecovery;
 use Monei\MoneiPayment\Service\Logger;
 use Monei\MoneiPayment\Service\Shared\MoneiAmount;
 use Monei\MoneiPayment\Service\Shared\PaymentMethodCodeMapper;
@@ -76,24 +71,14 @@ class Redirect implements HttpGetActionInterface
     private OrderPaymentRepositoryInterface $orderPaymentRepository;
 
     /**
-     * @var OrderRepositoryInterface
-     */
-    private OrderRepositoryInterface $orderRepository;
-
-    /**
-     * @var ManagerInterface
-     */
-    private ManagerInterface $messageManager;
-
-    /**
      * @var Logger
      */
     private Logger $logger;
 
     /**
-     * @var LockManagerInterface
+     * @var CartRecovery
      */
-    private LockManagerInterface $lockManager;
+    private CartRecovery $cartRecovery;
 
     /**
      * Constructor.
@@ -105,10 +90,8 @@ class Redirect implements HttpGetActionInterface
      * @param CustomerServiceInterface $customerService
      * @param StoreManagerInterface $storeManager
      * @param OrderPaymentRepositoryInterface $orderPaymentRepository
-     * @param OrderRepositoryInterface $orderRepository
-     * @param ManagerInterface $messageManager
      * @param Logger $logger
-     * @param LockManagerInterface $lockManager
+     * @param CartRecovery $cartRecovery
      */
     public function __construct(
         Session $checkoutSession,
@@ -118,10 +101,8 @@ class Redirect implements HttpGetActionInterface
         CustomerServiceInterface $customerService,
         StoreManagerInterface $storeManager,
         OrderPaymentRepositoryInterface $orderPaymentRepository,
-        OrderRepositoryInterface $orderRepository,
-        ManagerInterface $messageManager,
         Logger $logger,
-        LockManagerInterface $lockManager
+        CartRecovery $cartRecovery
     ) {
         $this->checkoutSession = $checkoutSession;
         $this->createPayment = $createPayment;
@@ -130,10 +111,8 @@ class Redirect implements HttpGetActionInterface
         $this->customerService = $customerService;
         $this->storeManager = $storeManager;
         $this->orderPaymentRepository = $orderPaymentRepository;
-        $this->orderRepository = $orderRepository;
-        $this->messageManager = $messageManager;
         $this->logger = $logger;
-        $this->lockManager = $lockManager;
+        $this->cartRecovery = $cartRecovery;
     }
 
     /**
@@ -164,7 +143,8 @@ class Redirect implements HttpGetActionInterface
                 'error' => $e->getMessage()
             ]);
 
-            return $this->handleFailure($order, $e);
+            // This page sends no card, so a payment that MONEI did not confirm is not charged.
+            return $this->resultRedirectFactory->setPath($this->cartRecovery->recover($order, $e));
         }
     }
 
@@ -223,74 +203,6 @@ class Redirect implements HttpGetActionInterface
             'monei/payment/complete',
             ['orderId' => $order->getEntityId()]
         );
-    }
-
-    /**
-     * Give the cart back, but only when no payment can hold the order: a second order could charge the buyer twice.
-     *
-     * @param OrderInterface $order
-     * @param \Throwable $failure
-     *
-     * @return MagentoRedirect
-     */
-    private function handleFailure($order, \Throwable $failure)
-    {
-        try {
-            // Without the lock, this save could overwrite an order that a callback settles at the same time.
-            $isCanceled = !$failure instanceof OrderHeld && $this->lockManager->executeWithOrderLock(
-                (string) $order->getIncrementId(),
-                fn (): bool => $this->cancelUnpaidOrder((int) $order->getEntityId())
-            );
-            if (!$isCanceled) {
-                $this->messageManager->addNoticeMessage(
-                    __('This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.')
-                );
-
-                return $this->resultRedirectFactory->setPath('checkout/onepage/success');
-            }
-
-            if (!$this->checkoutSession->restoreQuote()) {
-                throw new LocalizedException(__('The cart of the order does not exist.'));
-            }
-            $this->messageManager->addErrorMessage(
-                __('There was a problem processing your payment. Your cart has been restored so you can try again.')
-            );
-        } catch (\Throwable $e) {
-            $this->logger->critical('[Redirect] The cart was not restored', [
-                'order_id' => $order->getIncrementId(),
-                'error' => $e->getMessage()
-            ]);
-            $this->messageManager->addErrorMessage(
-                __('An unexpected error occurred. Please try again or contact customer support.')
-            );
-        }
-
-        return $this->resultRedirectFactory->setPath('checkout/cart');
-    }
-
-    /**
-     * Cancel the order, unless a payment can hold it.
-     *
-     * @param int $orderId
-     *
-     * @return bool False when the order is not canceled
-     */
-    private function cancelUnpaidOrder(int $orderId): bool
-    {
-        // The session's copy predates the create call: a callback can settle the order meanwhile.
-        $order = $this->orderRepository->get($orderId);
-        // Magento can cancel an authorized order, because it has no invoice.
-        if ($order->getState() === Order::STATE_PROCESSING) {
-            return false;
-        }
-        $order->cancel();
-        // Magento keeps an order on hold without an error. The module holds an order whose paid amount is wrong.
-        if (!$order->isCanceled()) {
-            return false;
-        }
-        $this->orderRepository->save($order);
-
-        return true;
     }
 
     /**

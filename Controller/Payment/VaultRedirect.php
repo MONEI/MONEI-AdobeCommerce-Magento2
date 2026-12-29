@@ -23,6 +23,9 @@ use Magento\Framework\Exception\LocalizedException;
 use Magento\Framework\Message\ManagerInterface;
 use Magento\Sales\Api\Data\OrderInterface;
 use Monei\MoneiPayment\Api\Service\Checkout\CreateLoggedMoneiPaymentVaultInterface;
+use Monei\MoneiPayment\Model\Payment\Monei;
+use Monei\MoneiPayment\Service\Api\OutcomeUnknown;
+use Monei\MoneiPayment\Service\Checkout\CartRecovery;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -71,6 +74,11 @@ class VaultRedirect implements HttpPostActionInterface, CsrfAwareActionInterface
     protected $request;
 
     /**
+     * @var CartRecovery
+     */
+    private CartRecovery $cartRecovery;
+
+    /**
      * @param CustomerSession $customerSession
      * @param CheckoutSession $checkoutSession
      * @param CreateLoggedMoneiPaymentVaultInterface $createLoggedMoneiPaymentVault
@@ -79,6 +87,7 @@ class VaultRedirect implements HttpPostActionInterface, CsrfAwareActionInterface
      * @param Redirect $redirect
      * @param ManagerInterface $messageManager
      * @param RequestInterface $request
+     * @param CartRecovery $cartRecovery
      */
     public function __construct(
         CustomerSession $customerSession,
@@ -88,7 +97,8 @@ class VaultRedirect implements HttpPostActionInterface, CsrfAwareActionInterface
         LoggerInterface $logger,
         Redirect $redirect,
         ManagerInterface $messageManager,
-        RequestInterface $request
+        RequestInterface $request,
+        CartRecovery $cartRecovery
     ) {
         $this->customerSession = $customerSession;
         $this->checkoutSession = $checkoutSession;
@@ -98,6 +108,7 @@ class VaultRedirect implements HttpPostActionInterface, CsrfAwareActionInterface
         $this->redirect = $redirect;
         $this->messageManager = $messageManager;
         $this->request = $request;
+        $this->cartRecovery = $cartRecovery;
     }
 
     /**
@@ -137,27 +148,28 @@ class VaultRedirect implements HttpPostActionInterface, CsrfAwareActionInterface
      */
     public function execute()
     {
-        // Default redirect path on error
-        $redirectPath = 'checkout/cart';
-        $params = [];
+        /** @var OrderInterface|null $order */
+        $order = $this->checkoutSession->getLastRealOrder();
+        if (!$order || !$order->getEntityId()
+            || !in_array($order->getPayment()?->getMethod(), Monei::PAYMENT_METHODS_MONEI, true)
+        ) {
+            $this->messageManager->addErrorMessage(__('No order found. Please return to checkout and try again.'));
+
+            return $this->redirect->setPath('checkout/cart');
+        }
+        // Another site can send this request, so it must not change the order.
+        if (!$this->formKeyValidator->validate($this->request)) {
+            $this->messageManager->addErrorMessage(
+                __('Invalid form key. Please refresh the page and try again.')
+            );
+
+            return $this->redirect->setPath('checkout/cart');
+        }
 
         try {
-            // Verify form key
-            if (!$this->formKeyValidator->validate($this->request)) {
-                throw new LocalizedException(__('Invalid form key. Please refresh the page and try again.'));
-            }
-
-            // Get the public hash from the request
             $publicHash = (string) $this->request->getParam('public_hash');
             if (empty($publicHash)) {
                 throw new LocalizedException(__('No payment method selected.'));
-            }
-
-            // Get the last real order
-            /** @var OrderInterface $order */
-            $order = $this->checkoutSession->getLastRealOrder();
-            if (!$order || !$order->getEntityId()) {
-                throw new LocalizedException(__('No order found. Please return to checkout and try again.'));
             }
 
             // Create the payment using the vault token and order data
@@ -165,79 +177,41 @@ class VaultRedirect implements HttpPostActionInterface, CsrfAwareActionInterface
                 (string) $order->getQuoteId(),
                 $publicHash
             );
+        } catch (OutcomeUnknown $e) {
+            $this->logFailure($order, $e);
+            // MONEI charges a saved card when it creates the payment, so the buyer can be charged already.
+            $this->messageManager->addNoticeMessage(
+                __('We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.')
+            );
 
-            // Store payment ID in the session
-            if (isset($result['success']) && $result['success'] && !empty($result['payment_id'])) {
-                $this->checkoutSession->setLastMoneiPaymentId($result['payment_id']);
+            return $this->redirect->setPath('checkout/onepage/success');
+        } catch (\Throwable $e) {
+            $this->logFailure($order, $e);
 
-                $this->logger->info('[Vault] Payment created successfully', [
-                    'order_id' => $order->getIncrementId(),
-                    'payment_id' => $result['payment_id'],
-                ]);
-            }
-
-            // Check for successful payment creation
-            if (isset($result['success']) && $result['success'] && !empty($result['redirect_url'])) {
-                // Set external URL for redirection
-                $this->redirect->setUrl($result['redirect_url']);
-
-                return $this->redirect;
-            }
-
-            throw new LocalizedException(__('Unable to process payment. Please try again.'));
-        } catch (LocalizedException $e) {
-            $this->messageManager->addErrorMessage($e->getMessage());
-            $this->logger->critical('[Vault] Redirect error: ' . $e->getMessage(), [
-                'exception' => $e,
-                'trace' => $e->getTraceAsString()
-            ]);
-
-            // Restore quote to cart when error occurs
-            $this->restoreQuoteToCart();
-        } catch (\Exception $e) {
-            $this->messageManager->addErrorMessage(__('An error occurred while processing your payment. Please try again.'));
-            $this->logger->critical('[Vault] Redirect error: ' . $e->getMessage(), [
-                'exception' => $e,
-                'trace' => $e->getTraceAsString()
-            ]);
-
-            // Restore quote to cart when error occurs
-            $this->restoreQuoteToCart();
+            return $this->redirect->setPath($this->cartRecovery->recover($order, $e));
         }
 
-        // Redirect to cart on failure
-        $this->redirect->setPath($redirectPath, $params);
+        $this->checkoutSession->setLastMoneiPaymentId($result['payment_id']);
+        $this->logger->info('[Vault] Payment created successfully', [
+            'order_id' => $order->getIncrementId(),
+            'payment_id' => $result['payment_id'],
+        ]);
 
-        return $this->redirect;
+        return empty($result['redirect_url'])
+            ? $this->redirect->setPath('monei/payment/complete', ['id' => $result['payment_id']])
+            : $this->redirect->setUrl($result['redirect_url']);
     }
 
     /**
-     * Restore the quote to cart after a payment error
-     *
+     * @param OrderInterface $order
+     * @param \Throwable $failure
      * @return void
      */
-    private function restoreQuoteToCart(): void
+    private function logFailure(OrderInterface $order, \Throwable $failure): void
     {
-        try {
-            $this->checkoutSession->restoreQuote();
-            $order = $this->checkoutSession->getLastRealOrder();
-            if ($order && $order->getIncrementId()) {
-                $this->logger->info('[Vault] Restored quote for order: ' . $order->getIncrementId());
-            } else {
-                $this->logger->info('[Vault] Restored quote');
-            }
-        } catch (\Exception $e) {
-            $orderId = null;
-            $order = $this->checkoutSession->getLastRealOrder();
-            if ($order) {
-                $orderId = $order->getIncrementId();
-            }
-
-            if ($orderId) {
-                $this->logger->error('[Vault] Failed to restore quote for order ' . $orderId . ': ' . $e->getMessage());
-            } else {
-                $this->logger->error('[Vault] Failed to restore quote: ' . $e->getMessage());
-            }
-        }
+        $this->logger->critical('[Vault] The payment was not created', [
+            'order_id' => $order->getIncrementId(),
+            'error' => $failure->getMessage()
+        ]);
     }
 }

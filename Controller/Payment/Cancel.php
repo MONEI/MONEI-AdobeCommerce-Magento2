@@ -15,8 +15,8 @@ use Magento\Checkout\Model\Session;
 use Magento\Framework\App\Action\HttpGetActionInterface;
 use Magento\Framework\App\Request\Http as HttpRequest;
 use Magento\Framework\Controller\Result\Redirect as MagentoRedirect;
-use Magento\Framework\Message\ManagerInterface;
-use Magento\Sales\Api\OrderRepositoryInterface;
+use Monei\MoneiPayment\Model\Payment\Monei;
+use Monei\MoneiPayment\Service\Checkout\CartRecovery;
 
 /**
  * Monei payment cancel controller.
@@ -30,14 +30,9 @@ class Cancel implements HttpGetActionInterface
     private Session $checkoutSession;
 
     /**
-     * @var OrderRepositoryInterface
+     * @var CartRecovery
      */
-    private OrderRepositoryInterface $orderRepository;
-
-    /**
-     * @var ManagerInterface
-     */
-    private ManagerInterface $messageManager;
+    private CartRecovery $cartRecovery;
 
     /**
      * @var MagentoRedirect
@@ -53,21 +48,18 @@ class Cancel implements HttpGetActionInterface
      * Constructor.
      *
      * @param Session $checkoutSession
-     * @param OrderRepositoryInterface $orderRepository
-     * @param ManagerInterface $messageManager
+     * @param CartRecovery $cartRecovery
      * @param MagentoRedirect $resultRedirectFactory
      * @param HttpRequest $request
      */
     public function __construct(
         Session $checkoutSession,
-        OrderRepositoryInterface $orderRepository,
-        ManagerInterface $messageManager,
+        CartRecovery $cartRecovery,
         MagentoRedirect $resultRedirectFactory,
         HttpRequest $request
     ) {
         $this->checkoutSession = $checkoutSession;
-        $this->orderRepository = $orderRepository;
-        $this->messageManager = $messageManager;
+        $this->cartRecovery = $cartRecovery;
         $this->resultRedirectFactory = $resultRedirectFactory;
         $this->request = $request;
     }
@@ -81,17 +73,13 @@ class Cancel implements HttpGetActionInterface
     public function execute()
     {
         $order = $this->checkoutSession->getLastRealOrder();
-        // With no checkout session (another browser, an expired session) the order is empty, and saving it throws.
-        if (!$order->getEntityId()) {
+        // With no checkout session (another browser, an expired session) the order is empty.
+        if (!$order->getEntityId()
+            || !in_array($order->getPayment()?->getMethod(), Monei::PAYMENT_METHODS_MONEI, true)
+        ) {
             return $this->resultRedirectFactory->setPath('checkout/cart');
         }
-        $order->cancel();
-        $this->orderRepository->save($order);
-        $this->checkoutSession->restoreQuote();
-        $this->messageManager->addNoticeMessage(
-            __('Payment was canceled. Quote was restored.')
-        );
 
-        return $this->resultRedirectFactory->setPath('checkout/cart');
+        return $this->resultRedirectFactory->setPath($this->cartRecovery->recover($order));
     }
 }

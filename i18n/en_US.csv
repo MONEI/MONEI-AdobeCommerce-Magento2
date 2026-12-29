@@ -347,3 +347,6 @@ Description,Description
 "Apple Pay","Apple Pay"
 "MONEI rejected the API key of these store views: %1. Their checkout hides the MONEI payment methods now or within 1 hour. Check the key and the mode in Stores > Configuration > Sales > Payment Methods.","MONEI rejected the API key of these store views: %1. Their checkout hides the MONEI payment methods now or within 1 hour. Check the key and the mode in Stores > Configuration > Sales > Payment Methods."
 "This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation.","This order already has a payment, so no new payment was started. Contact us if you do not receive a confirmation."
+"This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation.","This order already has a payment, so it was not canceled. Contact us if you do not receive a confirmation."
+"We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation.","We could not confirm your payment. Do not pay again. Contact us if you do not receive a confirmation."
+"Order restored: MONEI has a payment for it (%1) after the order was cancelled.","Order restored: MONEI has a payment for it (%1) after the order was cancelled."

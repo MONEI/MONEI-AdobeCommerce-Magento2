@@ -55,6 +55,13 @@ use PHPUnit\Framework\TestCase;
  */
 class PaymentProcessorAdditionalTest extends TestCase
 {
+    /**
+     * The order of processPaymentForCancelledOrder()
+     *
+     * @var Order|MockObject
+     */
+    private $canceledOrder;
+
     use NoAgentOrders;
 
     /**
@@ -895,7 +902,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $website->method('getCode')->willReturn('base');
         $this->storeManager->method('getWebsite')->with(1)->willReturn($website);
 
-        $comments = $this->processSucceededPaymentForCancelledOrder();
+        $comments = $this->processPaymentForCancelledOrder();
 
         $this->assertSame([[
             [['sku' => 'SKU-1', 'qty' => -2.0], ['sku' => 'SKU-2', 'qty' => -1.0]],
@@ -926,13 +933,79 @@ class PaymentProcessorAdditionalTest extends TestCase
         );
         $this->stockState->method('getStockQty')->willReturnMap([[10, 1, -1.0], [11, 1, 3.0]]);
 
-        $comments = $this->processSucceededPaymentForCancelledOrder();
+        $comments = $this->processPaymentForCancelledOrder();
 
         $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
         $this->assertContains(
             'The restored order oversells these products: SKU-1. Their available quantity is now below zero.',
             $comments
         );
+    }
+
+    /**
+     * Bug: an authorization that arrives after the cancel sets the order to processing, but its items stay canceled:
+     * the merchant cannot capture the money, and the stock is sold twice.
+     */
+    public function testAnAuthorizationThatArrivesAfterTheCancelRestoresTheItemsAndTheStock(): void
+    {
+        $this->moduleManager->method('isEnabled')->willReturn(false);
+        $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
+        $deducted = [];
+        $this->stockManagement->method('backItemQty')->willReturnCallback(
+            function ($productId, $qty, $scopeId) use (&$deducted) {
+                $deducted[] = [$productId, $qty, $scopeId];
+                return true;
+            }
+        );
+        $this->stockState->method('getStockQty')->willReturn(3.0);
+        $this->invoiceService->expects($this->never())->method('processInvoice');
+
+        $comments = $this->processPaymentForCancelledOrder(true, false, true, null, Status::AUTHORIZED);
+
+        $this->assertSame(Order::STATE_PROCESSING, $this->canceledOrder->getState());
+        $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
+        $this->assertSame([0.0, 0.0], $this->canceledQuantities());
+        $this->assertContains(
+            'Order restored: MONEI has a payment for it (AUTHORIZED) after the order was cancelled.',
+            $comments
+        );
+    }
+
+    /**
+     * Bug: a reload of the complete page reopens an order that the merchant canceled, or a payment that the buyer
+     * never finishes takes the stock of a canceled order.
+     *
+     * @dataProvider paymentsThatRestoreNothing
+     */
+    public function testACanceledOrderStaysCanceled(string $status, ?string $storedStatus): void
+    {
+        $this->stockManagement->expects($this->never())->method('backItemQty');
+        $this->orderRepository->expects($this->never())->method('save');
+
+        $comments = $this->processPaymentForCancelledOrder(true, false, true, null, $status, $storedStatus);
+
+        $this->assertSame(Order::STATE_CANCELED, $this->canceledOrder->getState());
+        $this->assertSame([2.0, 1.0], $this->canceledQuantities());
+        $this->assertSame([], $comments);
+    }
+
+    /**
+     * @return array
+     */
+    public static function paymentsThatRestoreNothing(): array
+    {
+        return [
+            'authorized before the cancel' => [Status::AUTHORIZED, Status::AUTHORIZED],
+            'pending: no money is held' => [Status::PENDING, null],
+        ];
+    }
+
+    /**
+     * @return float[]
+     */
+    private function canceledQuantities(): array
+    {
+        return array_map(fn ($item) => (float) $item->getQtyCanceled(), $this->canceledOrder->getAllItems());
     }
 
     /**
@@ -946,7 +1019,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->stockManagement->expects($this->never())->method('backItemQty');
         $this->invoiceService->expects($this->once())->method('processInvoice');
 
-        $this->processSucceededPaymentForCancelledOrder(false);
+        $this->processPaymentForCancelledOrder(false);
     }
 
     /**
@@ -960,7 +1033,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->stockManagement->expects($this->never())->method('backItemQty');
         $this->invoiceService->expects($this->once())->method('processInvoice');
 
-        $this->processSucceededPaymentForCancelledOrder();
+        $this->processPaymentForCancelledOrder();
     }
 
     /**
@@ -980,7 +1053,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         );
         $this->stockState->method('getStockQty')->willReturnMap([[12, 1, 3.0], [11, 1, 3.0]]);
 
-        $this->processSucceededPaymentForCancelledOrder(true, true);
+        $this->processPaymentForCancelledOrder(true, true);
 
         $this->assertSame([[12, -2.0, 1], [11, -1.0, 1]], $deducted);
     }
@@ -1000,7 +1073,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->stockManagement->method('backItemQty')->willThrowException(new \RuntimeException('Lock wait timeout'));
         $this->invoiceService->expects($this->once())->method('processInvoice');
 
-        $comments = $this->processSucceededPaymentForCancelledOrder();
+        $comments = $this->processPaymentForCancelledOrder();
 
         $this->assertContains(
             'The stock of the restored items could not be taken back. Correct the stock by hand.',
@@ -1032,7 +1105,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->invoiceService->method('processInvoice')->willReturn($this->createMock(Invoice::class));
         $this->orderRepository->method('save')->willThrowException(new \RuntimeException('Deadlock found'));
 
-        $this->processSucceededPaymentForCancelledOrder(true, false, false);
+        $this->processPaymentForCancelledOrder(true, false, false);
 
         $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
     }
@@ -1048,7 +1121,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->stockManagement->expects($this->never())->method('backItemQty');
         $this->orderRepository->method('save')->willThrowException(new \RuntimeException('Deadlock found'));
 
-        $this->processSucceededPaymentForCancelledOrder(true, false, false);
+        $this->processPaymentForCancelledOrder(true, false, false);
     }
 
     /**
@@ -1068,7 +1141,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         );
         $this->stockState->method('getStockQty')->willReturn(3.0);
 
-        $this->processSucceededPaymentForCancelledOrder(true, false, false, Order::STATE_PROCESSING);
+        $this->processPaymentForCancelledOrder(true, false, false, Order::STATE_PROCESSING);
 
         $this->assertSame([[10, -2.0, 1], [11, -1.0, 1]], $deducted);
     }
@@ -1083,7 +1156,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->stockConfiguration->method('getCanBackInStock')->willReturn(true);
         $this->stockManagement->expects($this->never())->method('backItemQty');
 
-        $this->processSucceededPaymentForCancelledOrder(true, false, false, Order::STATE_CANCELED);
+        $this->processPaymentForCancelledOrder(true, false, false, Order::STATE_CANCELED);
     }
 
     /**
@@ -1096,13 +1169,17 @@ class PaymentProcessorAdditionalTest extends TestCase
      * @param bool $hasConfigurable
      * @param bool $succeeds
      * @param string|null $savedStateOnInvoiceFailure When set, the invoice fails and a reload reads this order state
+     * @param string $status The MONEI status of the payment
+     * @param string|null $storedStatus The status of this payment that the order had before the cancel
      * @return string[] The comments added to the order
      */
-    private function processSucceededPaymentForCancelledOrder(
+    private function processPaymentForCancelledOrder(
         bool $isCancelledByMagento = true,
         bool $hasConfigurable = false,
         bool $succeeds = true,
-        ?string $savedStateOnInvoiceFailure = null
+        ?string $savedStateOnInvoiceFailure = null,
+        string $status = Status::SUCCEEDED,
+        ?string $storedStatus = null
     ): array {
         $state = Order::STATE_CANCELED;
         $comments = [];
@@ -1112,6 +1189,8 @@ class PaymentProcessorAdditionalTest extends TestCase
             : [[5, 10, 'SKU-1', 2.0, null], [6, 11, 'SKU-2', 1.0, null]];
         $byId = [];
         foreach ($lines as [$itemId, $productId, $sku, $qty, $childId]) {
+            // The closures below hold a reference: without this, all items share one quantity.
+            unset($canceled);
             $canceled = $isCancelledByMagento ? $qty : 0.0;
             $item = $this->createMock(\Magento\Sales\Model\Order\Item::class);
             $item->method('getId')->willReturn($itemId);
@@ -1147,7 +1226,15 @@ class PaymentProcessorAdditionalTest extends TestCase
         $order->method('getBaseGrandTotal')->willReturn(30.00);
         $order->method('getBaseCurrencyCode')->willReturn('EUR');
         $order->method('getAllItems')->willReturn($items);
-        $order->method('getPayment')->willReturn($this->createMock(OrderPaymentInterface::class));
+        $orderPayment = $this->createMock(OrderPaymentInterface::class);
+        $orderPayment->method('getAdditionalInformation')->willReturn(
+            $storedStatus === null ? [] : [PaymentInfoInterface::PAYMENT_STATUS => $storedStatus]
+        );
+        $order->method('getPayment')->willReturn($orderPayment);
+        $order->method('getData')->willReturnCallback(
+            fn ($key = '') => $key === 'monei_payment_id' && $storedStatus !== null ? 'pay_1' : null
+        );
+        $this->canceledOrder = $order;
         $order->method('getState')->willReturnCallback(function () use (&$state) {
             return $state;
         });
@@ -1179,7 +1266,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $this->lockManager->method('lockOrder')->willReturn(true);
         $this->paymentDtoFactory->method('createFromArray')->willReturn(PaymentDTO::fromArray(new StatusCodeHandler(), [
             'id' => 'pay_1',
-            'status' => Status::SUCCEEDED,
+            'status' => $status,
             'amount' => 3000,
             'currency' => 'EUR',
             'orderId' => '000000001',
