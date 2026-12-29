@@ -18,6 +18,7 @@ use Magento\Framework\Test\Unit\Helper\ReflectionHelper;
 use Magento\Payment\Model\InfoInterface;
 use Magento\Sales\Api\Data\InvoiceInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
+use Magento\Sales\Api\OrderStatusHistoryRepositoryInterface;
 use Magento\Sales\Model\Order\Email\Sender\InvoiceSender;
 use Magento\Sales\Model\Order\Status\History;
 use Magento\Sales\Model\Order;
@@ -38,6 +39,11 @@ class OrderInvoiceEmailSentTest extends TestCase
      * @var OrderRepositoryInterface|MockObject
      */
     private $orderRepositoryMock;
+
+    /**
+     * @var OrderStatusHistoryRepositoryInterface|MockObject
+     */
+    private $historyRepositoryMock;
 
     /**
      * @var OrderInvoiceEmailSent
@@ -63,6 +69,7 @@ class OrderInvoiceEmailSentTest extends TestCase
     {
         $this->loggerMock = $this->createMock(MoneiLogger::class);
         $this->orderRepositoryMock = $this->createMock(OrderRepositoryInterface::class);
+        $this->historyRepositoryMock = $this->createMock(OrderStatusHistoryRepositoryInterface::class);
         $this->orderMock = $this
             ->getMockBuilder(\Magento\Sales\Model\Order::class)
             ->disableOriginalConstructor()
@@ -97,7 +104,8 @@ class OrderInvoiceEmailSentTest extends TestCase
 
         $this->plugin = new OrderInvoiceEmailSent(
             $this->loggerMock,
-            $this->orderRepositoryMock
+            $this->orderRepositoryMock,
+            $this->historyRepositoryMock
         );
     }
 
@@ -290,7 +298,8 @@ class OrderInvoiceEmailSentTest extends TestCase
     }
 
     /**
-     * Test with Monei payment, email sent and relevant history entries
+     * Bug: the repository gave a copy of the order from before the invoice, and its save removed the paid total of an
+     * order on hold.
      */
     public function testAfterSendWithMoneiPaymentRelevantHistory()
     {
@@ -398,10 +407,15 @@ class OrderInvoiceEmailSentTest extends TestCase
             ->method('debug');
 
         $this
-            ->orderRepositoryMock
+            ->historyRepositoryMock
             ->expects($this->once())
             ->method('save')
-            ->with($this->orderMock);
+            ->with($historyEntry);
+
+        $this
+            ->orderRepositoryMock
+            ->expects($this->never())
+            ->method('save');
 
         $result = $this->plugin->afterSend(
             $this->createMock(InvoiceSender::class),

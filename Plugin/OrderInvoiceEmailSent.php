@@ -13,6 +13,7 @@ namespace Monei\MoneiPayment\Plugin;
 
 use Magento\Sales\Api\Data\InvoiceInterface;
 use Magento\Sales\Api\OrderRepositoryInterface;
+use Magento\Sales\Api\OrderStatusHistoryRepositoryInterface;
 use Magento\Sales\Model\Order\Email\Sender\InvoiceSender;
 use Magento\Sales\Model\Order;
 use Monei\MoneiPayment\Model\Payment\Monei;
@@ -34,15 +35,23 @@ class OrderInvoiceEmailSent
     private OrderRepositoryInterface $orderRepository;
 
     /**
+     * @var OrderStatusHistoryRepositoryInterface
+     */
+    private OrderStatusHistoryRepositoryInterface $historyRepository;
+
+    /**
      * @param Logger $logger
      * @param OrderRepositoryInterface $orderRepository
+     * @param OrderStatusHistoryRepositoryInterface $historyRepository
      */
     public function __construct(
         Logger $logger,
-        OrderRepositoryInterface $orderRepository
+        OrderRepositoryInterface $orderRepository,
+        OrderStatusHistoryRepositoryInterface $historyRepository
     ) {
         $this->logger = $logger;
         $this->orderRepository = $orderRepository;
+        $this->historyRepository = $historyRepository;
     }
 
     /**
@@ -120,6 +129,8 @@ class OrderInvoiceEmailSent
                 )) {
                     // Mark as notified
                     $history->setIsCustomerNotified(true);
+                    // Not the order: the repository can hold a copy from before the invoice, without its totals.
+                    $this->historyRepository->save($history);
                     $updated = true;
                     $this->logger->debug(
                         '[InvoiceEmail] History marked as notified',
@@ -132,9 +143,7 @@ class OrderInvoiceEmailSent
                 }
             }
 
-            // Save the order to persist the changes only if we updated something
             if ($updated) {
-                $this->orderRepository->save($order);
                 $this->logger->debug(
                     '[InvoiceEmail] Order status updated',
                     [
