@@ -74,6 +74,8 @@ class PaymentOfHeldOrderTest extends TestCase
 
     private bool $isShipped = false;
 
+    private bool $hasOpenInvoice = false;
+
     private bool $doesInvoiceSaveFail = false;
 
     private bool $isCaptureRefused = false;
@@ -129,9 +131,10 @@ class PaymentOfHeldOrderTest extends TestCase
      *
      * @dataProvider repeatedStatuses
      */
-    public function testARepeatedPaymentStatusDoesNotReleaseTheHold(string $status, string $heldStatus): void
+    public function testARepeatedPaymentStatusDoesNotReleaseTheHold(string $status): void
     {
         $this->pay($status);
+        $this->order->setStatus('packing');
         $this->order->hold();
         $this->savedStates = [];
 
@@ -140,15 +143,15 @@ class PaymentOfHeldOrderTest extends TestCase
         $this->assertNotContains(Order::STATE_PROCESSING, $this->savedStates);
         $this->assertSame(Order::STATE_HOLDED, $this->order->getState());
         $this->order->unhold();
-        $this->assertSame([Order::STATE_PROCESSING, $heldStatus], $this->getStateAndStatus());
+        $this->assertSame([Order::STATE_PROCESSING, 'packing'], $this->getStateAndStatus());
     }
 
     public static function repeatedStatuses(): array
     {
         return [
-            'paid' => [Status::SUCCEEDED, 'monei_succeded'],
-            'authorized' => [Status::AUTHORIZED, 'monei_authorized'],
-            'pending' => [Status::PENDING, 'monei_authorized'],
+            'paid' => [Status::SUCCEEDED],
+            'authorized' => [Status::AUTHORIZED],
+            'pending' => [Status::PENDING],
         ];
     }
 
@@ -186,7 +189,38 @@ class PaymentOfHeldOrderTest extends TestCase
             'authorized' => [[], [Status::AUTHORIZED], 0, 'monei_authorized'],
             'pending, then paid' => [[], [Status::PENDING, Status::SUCCEEDED], 1, 'monei_succeded'],
             'pending before the hold, then paid' => [[Status::PENDING], [Status::SUCCEEDED], 1, 'monei_succeded'],
+            'authorized before the hold, then paid' => [[Status::AUTHORIZED], [Status::SUCCEEDED], 1, 'monei_succeded'],
         ];
+    }
+
+    /**
+     * Bug risk: the merchant captures the open invoice of an order on hold, and MONEI reports this capture before
+     * Magento saves it. A second save of the order at that moment can undo the capture's totals.
+     */
+    public function testTheCaptureOfAnOpenInvoiceOnHoldIsLeftToMagento(): void
+    {
+        $this->pay(Status::AUTHORIZED);
+        $this->hasOpenInvoice = true;
+        $this->order->hold();
+        $this->savedStates = [];
+
+        $this->pay(Status::SUCCEEDED);
+
+        $this->assertSame([[], 0], [$this->savedStates, $this->invoices]);
+    }
+
+    /**
+     * Bug risk: a second payment that the buyer made for a shipped order is dropped as a repeat of the first one.
+     */
+    public function testASecondPaymentOfAShippedOrderIsRecorded(): void
+    {
+        $this->pay(Status::SUCCEEDED);
+        $this->isShipped = true;
+        $this->order->setState(Order::STATE_COMPLETE);
+
+        $this->pay(Status::SUCCEEDED, true, 'pay_2');
+
+        $this->assertSame('pay_2', $this->order->getData('monei_payment_id'));
     }
 
     /**
@@ -250,10 +284,10 @@ class PaymentOfHeldOrderTest extends TestCase
         $this->assertSame([Order::STATE_COMPLETE, 'delivered'], $this->getStateAndStatus());
     }
 
-    private function pay(string $status, bool $isSuccessful = true): void
+    private function pay(string $status, bool $isSuccessful = true, string $paymentId = 'pay_1'): void
     {
-        $result = $this->processor->process('000000001', 'pay_1', [
-            'id' => 'pay_1',
+        $result = $this->processor->process('000000001', $paymentId, [
+            'id' => $paymentId,
             'status' => $status,
             'amount' => 1000,
             'currency' => 'EUR',
@@ -352,6 +386,7 @@ class PaymentOfHeldOrderTest extends TestCase
         $order->method('getConfig')->willReturn($config);
         $invoices = $this->createMock(InvoiceCollection::class);
         $invoices->method('getItems')->willReturn([]);
+        $invoices->method('count')->willReturnCallback(fn (): int => $this->hasOpenInvoice ? 1 : 0);
         $order->method('getInvoiceCollection')->willReturn($invoices);
         $order->setIdFieldName('entity_id');
         $order->addData([

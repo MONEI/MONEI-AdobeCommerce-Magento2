@@ -482,9 +482,9 @@ class PaymentProcessor implements PaymentProcessorInterface
 
         try {
             // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid.
-            // Magento's canInvoice() is false for each order on hold, so it cannot tell a paid one.
-            $isUnpaid = $this->isStoredStatusPending($order)
-                && ($order->getState() === Order::STATE_HOLDED || $order->canInvoice());
+            $isUnpaid = $order->getState() === Order::STATE_HOLDED
+                ? $this->isUnpaidOnHold($order)
+                : $this->getStoredStatus($order) === Status::PENDING && $order->canInvoice();
             $isProcessed = $this->getStateWithoutHold($order) === Order::STATE_PROCESSING && !$isUnpaid;
             $hasEndedPaid = in_array($order->getState(), [Order::STATE_COMPLETE, Order::STATE_CLOSED], true)
                 && $this->hasStoredFlag($order, $paymentId, PaymentInfoInterface::PAYMENT_IS_CAPTURED);
@@ -753,7 +753,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             // Check if order is already processed
             if ($this->getStateWithoutHold($order) === Order::STATE_PROCESSING) {
                 // Else the capture's SUCCEEDED reads as a PENDING order's payment and invoices it a second time
-                if ($this->isStoredStatusPending($order)) {
+                if ($this->getStoredStatus($order) === Status::PENDING) {
                     $this->updatePaymentInformation($order, $payment);
                     $this->orderRepository->save($order);
                 }
@@ -1067,17 +1067,35 @@ class PaymentProcessor implements PaymentProcessorInterface
     }
 
     /**
-     * Check whether the last MONEI status stored for the order is PENDING
+     * Check whether an order on hold still waits for the money of its payment
+     *
+     * Magento's canInvoice() is false for each order on hold, so it cannot tell a paid one.
      *
      * @param OrderInterface $order
      * @return bool
      */
-    private function isStoredStatusPending(OrderInterface $order): bool
+    private function isUnpaidOnHold(OrderInterface $order): bool
+    {
+        $storedStatus = $this->getStoredStatus($order);
+
+        // The merchant can capture an open invoice of an order on hold. The capture's own SUCCEEDED can arrive before
+        // Magento saves that capture, and must not save the order at the same time.
+        return $storedStatus === Status::PENDING
+            || ($storedStatus === Status::AUTHORIZED && !$order->hasInvoices());
+    }
+
+    /**
+     * Get the last MONEI status stored for the order
+     *
+     * @param OrderInterface $order
+     * @return string|null
+     */
+    private function getStoredStatus(OrderInterface $order): ?string
     {
         $orderPayment = $order->getPayment();
         $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
 
-        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === Status::PENDING;
+        return $information[PaymentInfoInterface::PAYMENT_STATUS] ?? null;
     }
 
     /**
