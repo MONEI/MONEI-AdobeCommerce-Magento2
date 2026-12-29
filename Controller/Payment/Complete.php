@@ -277,9 +277,12 @@ class Complete implements HttpGetActionInterface
     private function processPayment(PaymentDTO $paymentDTO): Redirect
     {
         try {
-            // Special handling for MBWAY payments in PENDING status
-            if ($paymentDTO->isPending() && !$paymentDTO->isMultibanco()) {
-                return $this->handlePendingPayment($paymentDTO);
+            if ($paymentDTO->isPending()) {
+                // The buyer pays Multibanco later, with the reference. The processor would set the unpaid order to
+                // the authorized status.
+                return $paymentDTO->isMultibanco()
+                    ? $this->handleSuccessfulPayment()
+                    : $this->handlePendingPayment($paymentDTO);
             }
 
             // Process the payment through the unified processor
@@ -295,8 +298,7 @@ class Complete implements HttpGetActionInterface
             ]);
 
             // Route based on payment status only, not the processor result
-            // Only a Multibanco payment is still pending here: the buyer pays it later, with the reference.
-            if ($paymentDTO->isSucceeded() || $paymentDTO->isAuthorized() || $paymentDTO->isPending()) {
+            if ($paymentDTO->isSucceeded() || $paymentDTO->isAuthorized()) {
                 return $this->handleSuccessfulPayment();
             } else {
                 return $this->handleFailedPayment($paymentDTO);

@@ -398,11 +398,12 @@ class CompleteTest extends TestCase
 
     /**
      * Bug: the page does not recognize Multibanco. The buyer, who pays later with the reference, waits on the loading
-     * page without an end.
+     * page without an end. Or the unpaid order gets the authorized status.
      */
-    public function testAPendingMultibancoPaymentShowsTheOrderPage(): void
+    public function testAPendingMultibancoPaymentShowsTheOrderPageAndLeavesTheOrder(): void
     {
         $this->_checkoutSessionMock->expects($this->never())->method('restoreQuote');
+        $this->_paymentProcessorMock->expects($this->never())->method('process');
 
         $path = $this->openPage(['status' => 'PENDING', 'paymentMethod' => ['method' => 'multibanco']]);
 
