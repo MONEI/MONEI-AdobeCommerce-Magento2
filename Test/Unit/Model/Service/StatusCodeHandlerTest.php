@@ -127,18 +127,23 @@ class StatusCodeHandlerTest extends TestCase
     }
 
     /**
-     * Test getAllStatusCodes method
-     *
-     * @return void
+     * Bug: a status code of MONEI is not in the module's list, and the buyer reads "Unknown status code: E004".
      */
-    public function testGetAllStatusCodes(): void
+    public function testEveryDocumentedStatusCodeHasAText(): void
     {
-        $result = $this->statusCodeHandler->getAllStatusCodes();
+        // https://docs.monei.com/apis/rest/ (payments, status codes)
+        $documented = 'E000 E001 E002 E003 E004 E101 E102 E103 E104 E105 E106 E150 E151 E152 E153 E154 E155 E156 '
+            . 'E200 E201 E202 E203 E204 E205 E206 E207 E208 E209 E210 E211 E212 E213 E214 E215 E216 E217 '
+            . 'E218 E219 E220 E221 E222 E223 E224 E225 E226 E227 E228 E229 E230 E231 E232 E300 E301 E302 '
+            . 'E303 E304 E305 E306 E307 E308 E309 E310 E311 E312 E400 E401 E402 E500 E501 E502 E503 E504 '
+            . 'E505 E506 E507 E508 E509 E510 E511 E512 E513 E514 E515 E516 E517 E518 E519 E600 E601 E620 '
+            . 'E621 E640 E641 E642 E643 E644 E645 E646 E647 E648 E649 E650 E651 E652 E653 E680 E681 E700 '
+            . 'E701 E702 E703 E704 E999';
 
-        $this->assertIsArray($result);
-        $this->assertArrayHasKey('E000', $result);
-        $this->assertArrayHasKey('E999', $result);
-        $this->assertGreaterThan(50, count($result));  // Should have many status codes
+        $missing = array_diff(explode(' ', $documented), array_keys($this->statusCodeHandler->getAllStatusCodes()));
+
+        $this->assertSame([], array_values($missing));
+        $this->assertSame('Transaction expired', (string) $this->statusCodeHandler->getStatusMessage('E004'));
     }
 
     /**
