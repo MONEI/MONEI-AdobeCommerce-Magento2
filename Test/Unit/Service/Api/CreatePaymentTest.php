@@ -30,6 +30,7 @@ use Monei\MoneiPayment\Service\Api\ApiExceptionHandler;
 use Monei\MoneiPayment\Service\Api\CreatePayment;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Test\Unit\Fake\PaymentMethodsFakes;
 use Monei\ApiException;
 use Monei\MoneiClient;
 use Monei\ObjectSerializer;
@@ -45,6 +46,8 @@ use PHPUnit\Framework\TestCase;
  */
 class CreatePaymentTest extends TestCase
 {
+    use PaymentMethodsFakes;
+
     private const ADDRESS = ['country' => 'ES', 'city' => 'Madrid', 'line1' => 'Calle Mayor 1', 'zip' => '28013'];
 
     /**
@@ -605,6 +608,83 @@ class CreatePaymentTest extends TestCase
             'metadata' => ['magento_store_id' => '3'],
             'generatePaymentToken' => false,
         ], self::wire($this->sentRequest));
+    }
+
+    /**
+     * Bug: a payment goes on without the check of the API key format, or its error does not name the problem.
+     */
+    public function testAPaymentWithAWrongApiKeyFormatStopsWithAClearText(): void
+    {
+        $service = $this->serviceWithAWrongApiKeyFormat();
+
+        try {
+            $service->execute([
+                'amount' => 2550,
+                'currency' => 'EUR',
+                'order_id' => '000000042',
+                'shipping_details' => ['address' => self::ADDRESS],
+            ]);
+            $this->fail('The payment was created with a wrong API key format.');
+        } catch (LocalizedException $e) {
+            $log = implode("\n", $this->logLines);
+            foreach ([$e->getMessage(), $log] as $text) {
+                $this->assertStringContainsString('The MONEI API key has a character that is not allowed', $text);
+                $this->assertStringNotContainsString('FIRSTHALF', $text);
+                $this->assertStringNotContainsString('SECONDHALF', $text);
+            }
+        }
+    }
+
+    /**
+     * Bug: the API key format check lets a wrong key through, or its error has more than the text for the merchant.
+     */
+    public function testAnAgentPaymentWithAWrongApiKeyFormatStops(): void
+    {
+        if (PHP_VERSION_ID < 80200) {
+            $this->markTestSkipped('PHP 8.1 ignores SensitiveParameter.');
+        }
+        $service = $this->serviceWithAWrongApiKeyFormat();
+        $ignoreArgs = ini_set('zend.exception_ignore_args', '0');
+
+        try {
+            $service->submitAgentPayment($this->agentPaymentData());
+            $this->fail('The payment was created with a wrong API key format.');
+        } catch (LocalizedException $e) {
+            $arguments = [];
+            $trace = $e->getTrace();
+            array_walk_recursive($trace, function ($value) use (&$arguments): void {
+                $arguments[] = is_string($value) ? $value : '';
+            });
+            $arguments = implode("\n", $arguments);
+            // The order ID of the payment data: the trace has its arguments.
+            $this->assertStringContainsString('000000042', $arguments);
+            $this->assertStringNotContainsString('FIRSTHALF', $arguments);
+            $this->assertStringNotContainsString('SECONDHALF', $arguments);
+            $this->assertNull($e->getPrevious());
+        } finally {
+            ini_set('zend.exception_ignore_args', (string) $ignoreArgs);
+        }
+    }
+
+    /**
+     * Get the service over a real MoneiApiClient, in a store whose API key has a wrong format
+     *
+     * @return CreatePayment
+     */
+    private function serviceWithAWrongApiKeyFormat(): CreatePayment
+    {
+        $this->setUpPaymentMethodsFakes();
+        $this->config['default/0/payment/monei/test_api_key'] = "pk_test_FIRSTHALF\nSECONDHALF";
+
+        return new CreatePayment(
+            $this->recordingLogger(),
+            new ApiExceptionHandler($this->recordingLogger()),
+            $this->moneiApiClient(),
+            $this->_moduleConfigMock,
+            $this->_urlBuilderMock,
+            $this->_customerServiceMock,
+            $this->currentStoreManager()
+        );
     }
 
     /**

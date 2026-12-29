@@ -18,8 +18,12 @@ use Magento\Store\Model\StoreManagerInterface;
 use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface;
 use Monei\MoneiPayment\Model\Config\Source\ModuleVersion;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\Api\ApplePayDomainApi;
 use Monei\ApiException;
 use Monei\Configuration;
+use Monei\Internal\GuzzleHttp\Client;
+use Monei\Internal\GuzzleHttp\HandlerStack;
+use Monei\Internal\Psr\Http\Message\ResponseInterface;
 use Monei\MoneiClient;
 
 /**
@@ -30,6 +34,11 @@ use Monei\MoneiClient;
  */
 class MoneiApiClient
 {
+    /** Seconds for a whole call that a page waits for */
+    private const PAGE_TIMEOUT = 5;
+    /** Seconds to open its connection */
+    private const PAGE_CONNECT_TIMEOUT = 3;
+
     /**
      * Store manager to access current store
      *
@@ -73,24 +82,34 @@ class MoneiApiClient
     private array $instances = [];
 
     /**
+     * Guzzle handler of the calls with the short limits, null for the default one
+     *
+     * @var callable|null
+     */
+    private $httpHandler;
+
+    /**
      * @param StoreManagerInterface $storeManager Store manager to access current store
      * @param MoneiPaymentModuleConfigInterface $moduleConfig Module configuration provider
      * @param Logger $logger Logger for API operations
      * @param ModuleVersion $moduleVersion Module version provider
      * @param ProductMetadataInterface $productMetadata Product metadata to get Magento version
+     * @param callable|null $httpHandler Guzzle handler of the calls with the short limits
      */
     public function __construct(
         StoreManagerInterface $storeManager,
         MoneiPaymentModuleConfigInterface $moduleConfig,
         Logger $logger,
         ModuleVersion $moduleVersion,
-        ProductMetadataInterface $productMetadata
+        ProductMetadataInterface $productMetadata,
+        ?callable $httpHandler = null
     ) {
         $this->storeManager = $storeManager;
         $this->moduleConfig = $moduleConfig;
         $this->logger = $logger;
         $this->moduleVersion = $moduleVersion;
         $this->productMetadata = $productMetadata;
+        $this->httpHandler = $httpHandler;
     }
 
     /**
@@ -98,7 +117,7 @@ class MoneiApiClient
      *
      * @param int|null $storeId Store ID to use for configuration, defaults to current store
      * @return MoneiClient Initialized MONEI SDK client
-     * @throws LocalizedException If the API key is not configured
+     * @throws LocalizedException If the API key is not configured or its format is not valid
      * @throws NoSuchEntityException If the store doesn't exist
      */
     public function getMoneiSdk(?int $storeId = null): MoneiClient
@@ -183,7 +202,7 @@ class MoneiApiClient
      * @throws LocalizedException If initialization fails
      * @throws NoSuchEntityException If the store doesn't exist
      */
-    public function reinitialize(string $apiKey, ?int $storeId = null): MoneiClient
+    public function reinitialize(#[\SensitiveParameter] string $apiKey, ?int $storeId = null): MoneiClient
     {
         if (empty($apiKey)) {
             throw new LocalizedException(
@@ -241,15 +260,72 @@ class MoneiApiClient
      *
      * @param string $apiKey API key for the new client
      * @return MoneiClient SDK client for the given API key
+     * @throws LocalizedException If the format of the key is not valid
      */
-    public function createSdkForApiKey(string $apiKey): MoneiClient
+    public function createSdkForApiKey(#[\SensitiveParameter] string $apiKey): MoneiClient
     {
+        $this->validateApiKeyFormat($apiKey);
         $config = new Configuration();
         $config->setHost($this->apiBaseUrl());
         $monei = new MoneiClient($apiKey, $config);
         $monei->setUserAgent($this->getUserAgent());
+        // A settings save waits for this call, so it gets the short limits. http_errors must stay on here: with it
+        // off, the SDK returns a refused domain as a normal result.
+        $monei->applePayDomain = new ApplePayDomainApi($this->createLimitedHttpClient(), $config);
 
         return $monei;
+    }
+
+    /**
+     * Check the format of an API key. Does not call MONEI
+     *
+     * @param string $apiKey
+     * @return void
+     * @throws LocalizedException If the format is not valid, with a text for the merchant
+     */
+    public function validateApiKeyFormat(#[\SensitiveParameter] string $apiKey): void
+    {
+        if (preg_match('/[^\t\x20-\x7E\x80-\xFF]/', $apiKey)) {
+            // PHP 8.1 ignores SensitiveParameter.
+            $apiKey = '';
+            throw new LocalizedException(
+                __('The MONEI API key has a character that is not allowed, for example a line break. Please enter the key again in the module configuration.')
+            );
+        }
+    }
+
+    /**
+     * Ask MONEI for the payment methods that are on for an API key
+     *
+     * The SDK builds the request but does not read the answer: its model refuses a list with a method that it does
+     * not know. Do not log the text of an exception from this call: it can contain request data.
+     *
+     * @param string $apiKey
+     * @return ResponseInterface The answer of any status
+     * @throws \Throwable When the format of the key is not valid or no answer comes
+     */
+    public function requestAllowedPaymentMethods(#[\SensitiveParameter] string $apiKey): ResponseInterface
+    {
+        $request = $this->createSdkForApiKey($apiKey)->paymentMethods->getAllowedRequest();
+
+        return $this->createLimitedHttpClient()->send($request, ['http_errors' => false]);
+    }
+
+    /**
+     * Create an HTTP client for the calls that a page waits for. The SDK accepts only the Guzzle that it bundles
+     *
+     * No redirects: each one gets the full time again.
+     *
+     * @return Client
+     */
+    private function createLimitedHttpClient(): Client
+    {
+        return new Client([
+            'handler' => HandlerStack::create($this->httpHandler),
+            'timeout' => self::PAGE_TIMEOUT,
+            'connect_timeout' => self::PAGE_CONNECT_TIMEOUT,
+            'allow_redirects' => false,
+        ]);
     }
 
     /**
@@ -260,7 +336,7 @@ class MoneiApiClient
      * @param int $storeId
      * @param string $mode live or test
      * @return MoneiClient
-     * @throws LocalizedException If the API key of the mode is not configured
+     * @throws LocalizedException If the API key of the mode is not configured or its format is not valid
      */
     public function getMoneiSdkForMode(int $storeId, string $mode): MoneiClient
     {

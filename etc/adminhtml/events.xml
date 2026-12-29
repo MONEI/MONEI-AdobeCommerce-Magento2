@@ -14,5 +14,9 @@
 >
   <event name="admin_system_config_changed_section_payment">
     <observer name="monei_config_change_observer" instance="Monei\MoneiPayment\Observer\ConfigChangeObserver" />
+    <observer
+      name="monei_refresh_payment_methods_after_save"
+      instance="Monei\MoneiPayment\Observer\RefreshPaymentMethodsAfterSave"
+    />
   </event>
 </config>

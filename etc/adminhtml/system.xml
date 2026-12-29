@@ -355,7 +355,6 @@
           <comment>Select 'Yes' if you want to enable this payment method. Otherwise 'No'.</comment>
           <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
           <config_path>payment/monei_card/active</config_path>
-          <backend_model>Monei\MoneiPayment\Model\Config\Backend\EnableCard</backend_model>
         </field>
         <field
           id="is_enabled_tokenization"
@@ -499,7 +498,6 @@
           <comment>Select 'Yes' if you want to enable this payment method. Otherwise 'No'.</comment>
           <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
           <config_path>payment/monei_bizum/active</config_path>
-          <backend_model>Monei\MoneiPayment\Model\Config\Backend\EnableBizum</backend_model>
         </field>
         <field
           id="title_bizum_insite"
@@ -607,7 +605,6 @@
           <comment>Select 'Yes' if you want to enable this payment method. Otherwise 'No'.</comment>
           <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
           <config_path>payment/monei_google_apple/active</config_path>
-          <backend_model>Monei\MoneiPayment\Model\Config\Backend\EnableGoogleApplePay</backend_model>
         </field>
         <field
           id="title_google_insite"
@@ -732,7 +729,6 @@
           <comment>Select 'Yes' if you want to enable this payment method. Otherwise 'No'.</comment>
           <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
           <config_path>payment/monei_multibanco_redirect/active</config_path>
-          <backend_model>Monei\MoneiPayment\Model\Config\Backend\EnableMultibanco</backend_model>
         </field>
         <field
           id="title_multibanco_redirect"
@@ -819,7 +815,6 @@
           <comment>Select 'Yes' if you want to enable this payment method. Otherwise 'No'.</comment>
           <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
           <config_path>payment/monei_mbway_redirect/active</config_path>
-          <backend_model>Monei\MoneiPayment\Model\Config\Backend\EnableMBWay</backend_model>
         </field>
         <field
           id="title_mbway_redirect"
@@ -907,7 +902,6 @@
           <comment>Select 'Yes' if you want to enable this payment method. Otherwise 'No'.</comment>
           <source_model>Magento\Config\Model\Config\Source\Yesno</source_model>
           <config_path>payment/monei_paypal/active</config_path>
-          <backend_model>Monei\MoneiPayment\Model\Config\Backend\EnablePayPal</backend_model>
         </field>
         <field
           id="title_paypal_insite"

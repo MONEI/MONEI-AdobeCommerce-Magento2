@@ -15,6 +15,9 @@ use Monei\Model\PaymentMethods;
 
 /**
  * Monei get payment methods REST integration service interface.
+ *
+ * @deprecated 2.9.0 Will be removed in 3.0. Use AvailablePaymentMethods, which returns the names of the methods.
+ * @see \Monei\MoneiPayment\Service\Shared\AvailablePaymentMethods
  */
 interface GetPaymentMethodsInterface
 {

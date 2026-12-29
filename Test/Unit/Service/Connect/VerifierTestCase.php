@@ -89,7 +89,7 @@ abstract class VerifierTestCase extends TestCase
         ];
     }
 
-    protected function verifier(): CallbackVerifier
+    protected function verifier(?MoneiApiClient $apiClient = null): CallbackVerifier
     {
         $store = $this->createMock(Store::class);
         $store->method('getId')->willReturnCallback(function () {
@@ -130,8 +130,8 @@ abstract class VerifierTestCase extends TestCase
             return $collection;
         });
 
-        $apiClient = $this->createMock(MoneiApiClient::class);
-        $apiClient->method('createSdkForApiKey')->willReturnCallback(function (string $key) {
+        $fetchingClient = $this->createMock(MoneiApiClient::class);
+        $fetchingClient->method('createSdkForApiKey')->willReturnCallback(function (string $key) {
             $client = $this->getMockBuilder(MoneiClient::class)->disableOriginalConstructor()->getMock();
             $client->payments = $this->createMock(PaymentsApi::class);
             $client->payments->method('get')->willReturnCallback(function (string $id) use ($key) {
@@ -146,7 +146,7 @@ abstract class VerifierTestCase extends TestCase
             });
             return $client;
         });
-        $apiClient->expects($this->never())->method('getMoneiSdk');
+        $fetchingClient->expects($this->never())->method('getMoneiSdk');
 
         $dateTime = $this->createMock(DateTime::class);
         $dateTime->method('gmtTimestamp')->willReturnCallback(function () {
@@ -157,7 +157,7 @@ abstract class VerifierTestCase extends TestCase
             $this->fakeScopeConfig(),
             $storeManager,
             $orderCollectionFactory,
-            $apiClient,
+            $apiClient ?? $fetchingClient,
             $this->flags,
             $dateTime,
             $this->fetchedPayments

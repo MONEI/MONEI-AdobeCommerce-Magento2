@@ -18,13 +18,15 @@ use Magento\Framework\Stdlib\DateTime\DateTime;
 use Magento\Framework\UrlInterface;
 use Magento\Store\Model\ScopeInterface;
 use Magento\Store\Model\StoreManagerInterface;
-use Monei\ApiException;
 use Monei\ConnectException;
 use Monei\Model\RegisterApplePayDomainRequest;
 use Monei\MoneiPayment\Api\Config\MoneiGoogleApplePaymentModuleConfigInterface;
+use Monei\MoneiPayment\Api\Config\MoneiPaymentModuleConfigInterface as ModuleConfig;
+use Monei\MoneiPayment\Model\Config\Source\Mode;
 use Monei\MoneiPayment\Service\Agent\AgentRegistration;
 use Monei\MoneiPayment\Service\Api\MoneiApiClient;
 use Monei\MoneiPayment\Service\Logger;
+use Monei\MoneiPayment\Service\Shared\AvailablePaymentMethods;
 use Throwable;
 
 /**
@@ -105,6 +107,11 @@ class ConnectService
     private AgentRegistration $agentRegistration;
 
     /**
+     * @var AvailablePaymentMethods
+     */
+    private AvailablePaymentMethods $availablePaymentMethods;
+
+    /**
      * @param FlagStore $flags
      * @param ScopeConfigInterface $scopeConfig
      * @param WriterInterface $configWriter
@@ -116,6 +123,7 @@ class ConnectService
      * @param LockedCredentials $lockedCredentials
      * @param StoreManagerInterface $storeManager
      * @param AgentRegistration $agentRegistration
+     * @param AvailablePaymentMethods $availablePaymentMethods
      */
     public function __construct(
         FlagStore $flags,
@@ -128,7 +136,8 @@ class ConnectService
         Logger $logger,
         LockedCredentials $lockedCredentials,
         StoreManagerInterface $storeManager,
-        AgentRegistration $agentRegistration
+        AgentRegistration $agentRegistration,
+        AvailablePaymentMethods $availablePaymentMethods
     ) {
         $this->flags = $flags;
         $this->scopeConfig = $scopeConfig;
@@ -141,6 +150,7 @@ class ConnectService
         $this->lockedCredentials = $lockedCredentials;
         $this->storeManager = $storeManager;
         $this->agentRegistration = $agentRegistration;
+        $this->availablePaymentMethods = $availablePaymentMethods;
     }
 
     /**
@@ -283,6 +293,21 @@ class ConnectService
             'live' => $this->read(self::path('live', 'api_key'), $scope, $scopeId),
             'test' => $this->read(self::path('test', 'api_key'), $scope, $scopeId),
         ];
+    }
+
+    /**
+     * Get the API key that the checkout uses at a scope: the one of the mode in effect there
+     *
+     * @param string $scope
+     * @param int $scopeId
+     * @return string Empty without a key
+     */
+    public function apiKeyInUse(string $scope, int $scopeId): string
+    {
+        // From the config and not from the database row: env.php and config.php win in the checkout too.
+        $mode = (int) $this->read(ModuleConfig::MODE, $scope, $scopeId) === Mode::MODE_TEST ? 'test' : 'live';
+
+        return $this->apiKeys($scope, $scopeId)[$mode];
     }
 
     /**
@@ -470,12 +495,15 @@ class ConnectService
                 continue;
             }
             $keys = $result[$mode];
-            $status = $this->probe($keys['apiKey']);
-            // /allowed-payment-methods answers 400 for a mode without an enabled provider: a 200 or a 400 proves the
-            // key. Any other answer proves nothing, so the current credentials stay.
-            if ($status !== 200 && $status !== 400) {
-                $code = in_array($status, [401, 403], true) ? 'keyRejected' : 'temporarily_unavailable';
-                $problems[] = ['mode' => $mode, 'code' => $code];
+            $answer = $this->availablePaymentMethods->refresh($keys['apiKey'])['result'];
+            if ($answer === AvailablePaymentMethods::RESULT_REJECTED) {
+                $problems[] = ['mode' => $mode, 'code' => 'keyRejected'];
+                continue;
+            }
+            // No answer proves nothing about the key, so the current credentials stay. RESULT_NONE proves it: a mode
+            // without an enabled provider has no methods.
+            if ($answer === AvailablePaymentMethods::RESULT_NO_ANSWER) {
+                $problems[] = ['mode' => $mode, 'code' => 'temporarily_unavailable'];
                 continue;
             }
             $this->configWriter->save(self::path($mode, 'account_id'), $keys['accountId'], $scope, $scopeId);
@@ -485,25 +513,6 @@ class ConnectService
         }
 
         return ['switched' => $switched, 'problems' => $problems];
-    }
-
-    /**
-     * Get the HTTP status of a test call with a new key, on a fresh client: 0 when no answer came
-     *
-     * @param string $apiKey
-     * @return int
-     */
-    private function probe(string $apiKey): int
-    {
-        try {
-            $this->apiClient->createSdkForApiKey($apiKey)->paymentMethods->getAllowed();
-
-            return 200;
-        } catch (ApiException $e) {
-            return (int) $e->getCode();
-        } catch (Throwable $e) {
-            return 0;
-        }
     }
 
     /**

@@ -40,7 +40,9 @@ class ConnectButtonTest extends TestCase
             });
         }
         $backendUrl = $this->createMock(UrlInterface::class);
-        $backendUrl->method('getUrl')->willReturn('https://shop.example/admin/monei/connect/start/key/abc/');
+        $backendUrl->method('getUrl')->willReturnCallback(
+            fn ($route) => 'https://shop.example/admin/' . $route . '/key/abc/'
+        );
         $context = $this->createMock(Context::class);
         $context->method('getRequest')->willReturn($request);
         $context->method('getEscaper')->willReturn($escaper);
@@ -59,7 +61,9 @@ class ConnectButtonTest extends TestCase
         $service->method('lockedModes')->willReturn($locked);
         $service->method('connectedModes')->willReturn(['test']);
         $secureRenderer = $this->createMock(SecureHtmlRenderer::class);
-        $secureRenderer->method('renderEventListenerAsTag')->willReturn('<script></script>');
+        $secureRenderer->method('renderEventListenerAsTag')->willReturnCallback(
+            fn ($event, $javascript, $selector) => "<script>$selector $javascript</script>"
+        );
         $secureRenderer->method('renderTag')->willReturnCallback(function ($tag, $attributes, $content) {
             return "<$tag>$content</$tag>";
         });
@@ -146,19 +150,25 @@ class ConnectButtonTest extends TestCase
 
     /**
      * Bug: a scope whose keys env.php, config.php or an environment variable sets offers Connect and Disconnect, which write
-     * values that never take effect.
+     * values that never take effect; or it has no refresh button, although the checkout uses those keys; or that button
+     * posts to another route, for example the one that clears the credentials.
      */
     public function testLockedKeysOfferNeitherConnectNorDisconnect(): void
     {
         $html = $this->render('https://shop.example/monei/payment/connect/', false, ['live', 'test']);
 
         $this->assertSame(
-            [false, false, true],
+            [false, false, true, true],
             [
                 strpos($html, 'id="monei-connect-button"') !== false,
                 strpos($html, 'id="monei-disconnect-button"') !== false,
+                strpos($html, 'id="monei-refresh-payment-methods-button"') !== false,
                 strpos($html, 'are set in env.php, config.php or an environment variable') !== false,
             ]
+        );
+        $this->assertMatchesRegularExpression(
+            '~#monei-refresh-payment-methods-button [^<]*form\.action = "[^"]*monei\\\\/paymentMethods\\\\/refresh\\\\/~',
+            $html
         );
     }
 }

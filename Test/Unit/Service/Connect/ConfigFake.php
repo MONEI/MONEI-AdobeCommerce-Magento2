@@ -9,7 +9,8 @@ use Magento\Framework\App\Config\Storage\WriterInterface;
 
 /**
  * core_config_data in memory, keyed "<scope>/<scope id>/<path>". A store inherits from its website (stores 1 and 2
- * are in website 1, store 3 in website 2), a website from the default scope.
+ * are in website 1, store 3 in website 2), a website from the default scope. A read of a store without an ID reads the
+ * current store. A store row can have the scope "store" or "stores": core reads one row for both.
  */
 trait ConfigFake
 {
@@ -17,6 +18,11 @@ trait ConfigFake
      * @var array<string, string>
      */
     protected array $config = [];
+
+    /**
+     * @var int
+     */
+    protected int $currentStore = 1;
 
     /**
      * Get a ScopeConfigInterface that reads the fake
@@ -27,9 +33,11 @@ trait ConfigFake
     {
         $scopeConfig = $this->createMock(ScopeConfigInterface::class);
         $scopeConfig->method('getValue')->willReturnCallback(function ($path, $scope = 'default', $code = null) {
-            $chain = [$scope . '/' . (int) $code];
             if (in_array($scope, ['store', 'stores'], true)) {
-                $chain[] = 'websites/' . ((int) $code === 3 ? 2 : 1);
+                $storeId = (int) ($code ?? $this->currentStore);
+                $chain = ['store/' . $storeId, 'stores/' . $storeId, 'websites/' . ($storeId === 3 ? 2 : 1)];
+            } else {
+                $chain = [$scope . '/' . (int) $code];
             }
             $chain[] = 'default/0';
             foreach ($chain as $scopeKey) {

@@ -23,6 +23,9 @@ use Monei\MoneiClient;
  * Monei get payment methods service class using the official MONEI PHP SDK.
  *
  * Retrieves available payment methods from the MONEI API based on account information.
+ *
+ * @deprecated 2.9.0 Will be removed in 3.0. Use AvailablePaymentMethods, which returns the names of the methods.
+ * @see \Monei\MoneiPayment\Service\Shared\AvailablePaymentMethods
  */
 class GetPaymentMethods extends AbstractApiService implements GetPaymentMethodsInterface
 {

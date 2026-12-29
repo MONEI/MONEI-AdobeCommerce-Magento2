@@ -168,5 +168,6 @@ If you encounter issues with the module:
 ### Common Issues
 
 - **Payment form not loading**: Verify your API key is correctly set in the admin configuration
+- **A MONEI method is missing at the checkout**: The method must be on in Magento and in MONEI, and MONEI must allow it in the country of the buyer. The store view needs an Account ID and an API key. Click **Refresh payment methods** in the MONEI settings, or run `bin/magento cache:flush` (`cache:clean` keeps the stored list). Failed calls are in `var/log/monei.log` with the prefix `[PaymentMethods]`
 - **Webhook errors**: Check your server's firewall settings and ensure Cloudflare Tunnel is properly configured
 - **Compilation errors**: Run `bin/magento setup:di:compile` and check the error log for detailed information
