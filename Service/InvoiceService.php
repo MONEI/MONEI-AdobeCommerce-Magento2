@@ -107,6 +107,12 @@ class InvoiceService
             $order->getIncrementId(),
             $order->getPayment()->getLastTransId() ?? $transactionId ?? 'order-payment',
             function () use ($order, $transactionId, $save) {
+                $holdStatus = $order->canUnhold() ? $order->getStatus() : null;
+                if ($holdStatus !== null) {
+                    // Magento refuses to invoice an order on hold, but the buyer has paid it. The flag is in memory
+                    // only: canInvoice() passes, and SetOrderStatusAfterInvoice does not save the order as processing.
+                    $order->setActionFlag(Order::ACTION_FLAG_UNHOLD, false);
+                }
                 try {
                     // If order already has an invoice, don't create a new one
                     if (!$order->canInvoice()) {
@@ -140,6 +146,8 @@ class InvoiceService
                     // Register and capture the invoice
                     $invoice->setRequestedCaptureCase(Invoice::CAPTURE_ONLINE);
                     $invoice->register();
+                    // Before the save: Magento's capture set the order to processing.
+                    $this->restoreHold($order, $holdStatus);
 
                     if ($save) {
                         $this->saveInvoice($invoice, $order);
@@ -171,9 +179,28 @@ class InvoiceService
                     throw new LocalizedException(
                         __('MONEI Payment Error: %1', $e->getMessage())
                     );
+                } finally {
+                    $this->restoreHold($order, $holdStatus);
                 }
             }
         );
+    }
+
+    /**
+     * Put the order back on hold after Magento's invoice registration
+     *
+     * @param Order $order
+     * @param string|null $holdStatus The status of the order on hold, null when it was not on hold
+     * @return void
+     */
+    private function restoreHold(Order $order, ?string $holdStatus): void
+    {
+        if ($holdStatus === null) {
+            return;
+        }
+        $order->setState(Order::STATE_HOLDED);
+        $order->setStatus($holdStatus);
+        $order->setActionFlag(Order::ACTION_FLAG_UNHOLD, true);
     }
 
     /**

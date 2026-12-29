@@ -683,11 +683,7 @@ class PaymentProcessorAdditionalTest extends TestCase
         $orderMock->method('getId')->willReturn(1);
         $orderMock->method('getEntityId')->willReturn(1);
         $orderMock->method('getIncrementId')->willReturn($orderId);
-        // First call returns CANCELED (triggers restore), subsequent calls return NEW then PROCESSING
-        $orderMock->method('getState')->willReturnOnConsecutiveCalls(
-            Order::STATE_CANCELED,  // Check in handleSuccessfulPayment (not PROCESSING)
-            Order::STATE_CANCELED   // Check for CANCELED state (triggers restore)
-        );
+        $orderMock->method('getState')->willReturn(Order::STATE_CANCELED);
         $orderMock->method('canUnhold')->willReturn(false);
         $orderMock->method('getStoreId')->willReturn(1);
         $orderMock->method('getAllItems')->willReturn([]);  // No items for simplicity

@@ -45,6 +45,9 @@ use Throwable;
  */
 class PaymentProcessor implements PaymentProcessorInterface
 {
+    /** The states in which a payment that the order already has changes nothing */
+    private const ENDED_STATES = [Order::STATE_CANCELED, Order::STATE_COMPLETE, Order::STATE_CLOSED];
+
     /**
      * @var OrderRepositoryInterface
      */
@@ -478,9 +481,14 @@ class PaymentProcessor implements PaymentProcessorInterface
         $paymentId = $payment->getId();
 
         try {
-            // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid
-            if ($order->getState() === Order::STATE_PROCESSING
-                && !($this->isStoredStatusPending($order) && $order->canInvoice())) {
+            // A PENDING payment also moves the order to processing (handlePendingPayment), but leaves it unpaid.
+            $isUnpaid = $order->getState() === Order::STATE_HOLDED
+                ? $this->isUnpaidOnHold($order)
+                : $this->getStoredStatus($order) === Status::PENDING && $order->canInvoice();
+            $isProcessed = $this->getStateWithoutHold($order) === Order::STATE_PROCESSING && !$isUnpaid;
+            $hasEndedPaid = in_array($order->getState(), [Order::STATE_COMPLETE, Order::STATE_CLOSED], true)
+                && $this->hasStoredFlag($order, $paymentId, PaymentInfoInterface::PAYMENT_IS_CAPTURED);
+            if ($isProcessed || $hasEndedPaid) {
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -537,9 +545,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             }
 
             // Update order status
-            $order->setState(Order::STATE_PROCESSING);
-            $orderStatus = $this->moduleConfig->getConfirmedStatus((int) $order->getStoreId());
-            $order->setStatus($orderStatus);
+            $this->setProcessing($order, $this->moduleConfig->getConfirmedStatus((int) $order->getStoreId()));
 
             // Set the flag to allow sending the email now
             $order->setCanSendNewEmailFlag(true);
@@ -745,9 +751,9 @@ class PaymentProcessor implements PaymentProcessorInterface
 
         try {
             // Check if order is already processed
-            if ($order->getState() === Order::STATE_PROCESSING) {
+            if ($this->getStateWithoutHold($order) === Order::STATE_PROCESSING) {
                 // Else the capture's SUCCEEDED reads as a PENDING order's payment and invoices it a second time
-                if ($this->isStoredStatusPending($order)) {
+                if ($this->getStoredStatus($order) === Status::PENDING) {
                     $this->updatePaymentInformation($order, $payment);
                     $this->orderRepository->save($order);
                 }
@@ -761,11 +767,13 @@ class PaymentProcessor implements PaymentProcessorInterface
             }
 
             // A cancel after the authorization is the merchant's decision: a reload of the complete page or a repeated
-            // callback must not reopen the order.
-            if ($order->getState() === Order::STATE_CANCELED && $this->hasStoredAuthorization($order, $paymentId)) {
+            // callback must not reopen the order. A complete or closed order keeps its status too.
+            if (in_array($order->getState(), self::ENDED_STATES, true)
+                && $this->hasStoredFlag($order, $paymentId, PaymentInfoInterface::PAYMENT_IS_AUTHORIZED)) {
                 $this->logger->info(sprintf(
-                    '[Payment] Order %s stays canceled, its payment %s was authorized before the cancel',
+                    '[Payment] Order %s stays %s, its payment %s was authorized before',
                     $incrementId,
+                    $order->getState(),
                     $paymentId
                 ));
 
@@ -791,9 +799,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             // The merchant will create the invoice manually, which will be automatically captured
 
             // Update order status
-            $order->setState(Order::STATE_PROCESSING);
-            $orderStatus = $this->moduleConfig->getPreAuthorizedStatus((int) $order->getStoreId());
-            $order->setStatus($orderStatus);
+            $this->setProcessing($order, $this->moduleConfig->getPreAuthorizedStatus((int) $order->getStoreId()));
 
             // Set the flag to allow sending the email now
             $order->setCanSendNewEmailFlag(true);
@@ -943,7 +949,7 @@ class PaymentProcessor implements PaymentProcessorInterface
 
         try {
             // Check if order is already processed
-            if ($order->getState() === Order::STATE_PROCESSING) {
+            if ($this->getStateWithoutHold($order) === Order::STATE_PROCESSING) {
                 $this->logger->info(sprintf(
                     '[Payment] Order already processed for order %s, payment %s',
                     $incrementId,
@@ -954,10 +960,11 @@ class PaymentProcessor implements PaymentProcessorInterface
             }
 
             // The payment holds no money yet. If the buyer pays, SUCCEEDED or AUTHORIZED restores the order.
-            if ($order->getState() === Order::STATE_CANCELED) {
+            if (in_array($order->getState(), self::ENDED_STATES, true)) {
                 $this->logger->info(sprintf(
-                    '[Payment] Order %s stays canceled, payment %s is pending',
+                    '[Payment] Order %s stays %s, payment %s is pending',
                     $incrementId,
+                    $order->getState(),
                     $paymentId
                 ));
 
@@ -975,9 +982,7 @@ class PaymentProcessor implements PaymentProcessorInterface
             $this->markExistingCaptureHistoryAsNotified($order);
 
             // Update order status similar to authorized payment
-            $order->setState(Order::STATE_PROCESSING);
-            $orderStatus = $this->moduleConfig->getPreAuthorizedStatus((int) $order->getStoreId());
-            $order->setStatus($orderStatus);
+            $this->setProcessing($order, $this->moduleConfig->getPreAuthorizedStatus((int) $order->getStoreId()));
 
             // Set the flag to allow sending the email now
             $order->setCanSendNewEmailFlag(true);
@@ -1062,34 +1067,84 @@ class PaymentProcessor implements PaymentProcessorInterface
     }
 
     /**
-     * Check whether the last MONEI status stored for the order is PENDING
+     * Check whether an order on hold still waits for the money of its payment
+     *
+     * Magento's canInvoice() is false for each order on hold, so it cannot tell a paid one.
      *
      * @param OrderInterface $order
      * @return bool
      */
-    private function isStoredStatusPending(OrderInterface $order): bool
+    private function isUnpaidOnHold(OrderInterface $order): bool
+    {
+        $storedStatus = $this->getStoredStatus($order);
+
+        // The merchant can capture an open invoice of an order on hold. The capture's own SUCCEEDED can arrive before
+        // Magento saves that capture, and must not save the order at the same time.
+        return $storedStatus === Status::PENDING
+            || ($storedStatus === Status::AUTHORIZED && !$order->hasInvoices());
+    }
+
+    /**
+     * Get the last MONEI status stored for the order
+     *
+     * @param OrderInterface $order
+     * @return string|null
+     */
+    private function getStoredStatus(OrderInterface $order): ?string
     {
         $orderPayment = $order->getPayment();
         $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
 
-        return ($information[PaymentInfoInterface::PAYMENT_STATUS] ?? null) === Status::PENDING;
+        return $information[PaymentInfoInterface::PAYMENT_STATUS] ?? null;
     }
 
     /**
-     * Check whether the order had the authorization of this payment before. The stored status does not say it: a void
-     * replaces it.
+     * Get the state the order has, or returns to when the merchant releases its hold
+     *
+     * @param OrderInterface $order
+     * @return string|null
+     */
+    private function getStateWithoutHold(OrderInterface $order): ?string
+    {
+        // Only for an order on hold: another module can release a hold and leave the old value.
+        return $order->getState() === Order::STATE_HOLDED ? $order->getHoldBeforeState() : $order->getState();
+    }
+
+    /**
+     * Set the order to processing. An order on hold stays on hold, and gets this state when the merchant releases it.
+     *
+     * @param OrderInterface $order
+     * @param string $status
+     * @return void
+     */
+    private function setProcessing(OrderInterface $order, string $status): void
+    {
+        if ($order->getState() === Order::STATE_HOLDED) {
+            $order->setHoldBeforeState(Order::STATE_PROCESSING);
+            $order->setHoldBeforeStatus($status);
+
+            return;
+        }
+        $order->setState(Order::STATE_PROCESSING);
+        $order->setStatus($status);
+    }
+
+    /**
+     * Check whether the order had the authorization or the capture of this payment before. The stored status does not
+     * say it: a void or a refund replaces it.
      *
      * @param OrderInterface $order
      * @param string $paymentId
+     * @param string $flag PaymentInfoInterface::PAYMENT_IS_AUTHORIZED or PAYMENT_IS_CAPTURED
      * @return bool
      */
-    private function hasStoredAuthorization(OrderInterface $order, string $paymentId): bool
+    private function hasStoredFlag(OrderInterface $order, string $paymentId, string $flag): bool
     {
         $orderPayment = $order->getPayment();
         $information = $orderPayment !== null ? (array) $orderPayment->getAdditionalInformation() : [];
 
         return ($information[PaymentInfoInterface::PAYMENT_ID] ?? null) === $paymentId
-            && !empty($information[PaymentInfoInterface::PAYMENT_IS_AUTHORIZED]);
+            && !empty($information[$flag]);
     }
 
     /**
