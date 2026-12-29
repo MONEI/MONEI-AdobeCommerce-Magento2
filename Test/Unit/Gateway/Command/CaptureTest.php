@@ -103,6 +103,7 @@ class CaptureTest extends TestCase
 
         $this->_paymentMock = $this->createMock(Payment::class);
         $this->_orderMock = $this->createMock(Order::class);
+        $this->_orderMock->method('getStoreId')->willReturn(7);
         $this->_invoiceMock = $this->createMock(InvoiceInterface::class);
 
         $this->_paymentDOMock = $this->createMock(PaymentDataObjectInterface::class);
@@ -175,7 +176,8 @@ class CaptureTest extends TestCase
             ->method('execute')
             ->with([
                 'paymentId' => $paymentId,
-                'amount' => $amount
+                'amount' => $amount,
+                'storeId' => 7,
             ])
             ->willReturn($responseMock);
 
@@ -345,7 +347,8 @@ class CaptureTest extends TestCase
             ->method('execute')
             ->with([
                 'paymentId' => $paymentId,
-                'amount' => $amount
+                'amount' => $amount,
+                'storeId' => 7,
             ])
             ->willThrowException(new \Exception('API Error'));
 

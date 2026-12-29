@@ -144,12 +144,12 @@ class Cancel extends Action
             return $resultJson->setData($response);
         }
 
-        $data = [
-            'payment_id' => $params['payment_id'],
-            'cancellation_reason' => $params['cancellation_reason'],
-        ];
-
         try {
+            $data = [
+                'payment_id' => $params['payment_id'],
+                'cancellation_reason' => $params['cancellation_reason'],
+                'store_id' => (int) $this->orderRepository->get((int) $params['order_id'])->getStoreId(),
+            ];
             $response = $this->cancelPaymentService->execute($data);
 
             // Log the response from the cancel payment service

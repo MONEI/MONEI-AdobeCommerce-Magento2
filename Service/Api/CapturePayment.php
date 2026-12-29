@@ -53,7 +53,7 @@ class CapturePayment extends AbstractApiService implements CapturePaymentInterfa
      * Captures an authorized payment using the official MONEI SDK.
      * Requires a payment ID and amount to capture.
      *
-     * @param array $data Data for the capture request containing paymentId and amount
+     * @param array $data Data for the capture request: paymentId, amount, and storeId for the API key of that store
      *
      * @return Payment MONEI SDK Payment object
      * @throws LocalizedException If the payment cannot be captured
@@ -78,7 +78,8 @@ class CapturePayment extends AbstractApiService implements CapturePaymentInterfa
 
                 return $moneiSdk->payments->capture($data['paymentId'], $captureRequest);
             },
-            $data
+            $data,
+            isset($data['storeId']) ? (int) $data['storeId'] : null
         );
     }
 }

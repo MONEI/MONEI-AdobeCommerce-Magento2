@@ -59,7 +59,7 @@ class RefundPayment extends AbstractApiService implements RefundPaymentInterface
     /**
      * Execute payment refund request.
      *
-     * @param array $data Payment data including payment_id, refund_reason, and amount
+     * @param array $data Payment data: payment_id, refund_reason, amount, and store_id for the API key of that store
      *
      * @return Payment Response from the Monei API as Payment object
      * @throws LocalizedException If refund fails
@@ -92,7 +92,8 @@ class RefundPayment extends AbstractApiService implements RefundPaymentInterface
 
                 return $moneiSdk->payments->refund($data['payment_id'], $refundRequest);
             },
-            $data
+            $data,
+            isset($data['store_id']) ? (int) $data['store_id'] : null
         );
     }
 }

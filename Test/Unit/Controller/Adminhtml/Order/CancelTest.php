@@ -127,6 +127,7 @@ class CancelTest extends TestCase
         $this->_orderPaymentMock = $this->createMock(OrderPayment::class);
         $orderMock = $this->createMock(Order::class);
         $orderMock->method('getPayment')->willReturn($this->_orderPaymentMock);
+        $orderMock->method('getStoreId')->willReturn(7);
         $this->_orderRepositoryMock->method('get')->willReturn($orderMock);
 
         $this->_contextMock = $this->createMock(Context::class);
@@ -253,7 +254,8 @@ class CancelTest extends TestCase
             ->method('execute')
             ->with([
                 'payment_id' => $paymentId,
-                'cancellation_reason' => $cancellationReason
+                'cancellation_reason' => $cancellationReason,
+                'store_id' => 7,
             ])
             ->willReturn($paymentMock);
 
@@ -407,7 +409,8 @@ class CancelTest extends TestCase
             ->method('execute')
             ->with([
                 'payment_id' => $paymentId,
-                'cancellation_reason' => $cancellationReason
+                'cancellation_reason' => $cancellationReason,
+                'store_id' => 7,
             ])
             ->willReturn($mockPayment);
 
@@ -503,7 +506,8 @@ class CancelTest extends TestCase
             ->method('execute')
             ->with([
                 'payment_id' => $paymentId,
-                'cancellation_reason' => $cancellationReason
+                'cancellation_reason' => $cancellationReason,
+                'store_id' => 7,
             ])
             ->willReturn($paymentMock);
 

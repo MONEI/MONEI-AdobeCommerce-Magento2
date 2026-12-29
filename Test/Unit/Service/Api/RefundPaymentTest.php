@@ -270,4 +270,20 @@ class RefundPaymentTest extends TestCase
         $service->execute($camelCaseData);
     }
 
+    /**
+     * Bug: in the admin, the refund used the API key of the default store, also for an order of a store with its own key
+     */
+    public function testRefundUsesTheApiKeyOfTheGivenStore(): void
+    {
+        $paymentsApi = $this->createMock(PaymentsApi::class);
+        $paymentsApi->method('get')->willReturn(new MoneiPayment(['amount' => 1000]));
+        $paymentsApi->expects($this->once())->method('refund')->willReturn(new MoneiPayment(['id' => 'pay_1']));
+        $storeSdk = $this->createMock(MoneiClient::class);
+        $storeSdk->payments = $paymentsApi;
+        $apiClient = $this->createMock(MoneiApiClient::class);
+        $apiClient->method('getMoneiSdk')->with(7)->willReturn($storeSdk);
+        $service = new RefundPayment($this->_loggerMock, $this->_exceptionHandlerMock, $apiClient);
+
+        $service->execute(['paymentId' => 'pay_1', 'refundReason' => 'requested_by_customer', 'amount' => 10.0, 'storeId' => 7]);
+    }
 }
