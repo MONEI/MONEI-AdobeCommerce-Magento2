@@ -147,6 +147,27 @@ class StatusCodeHandlerTest extends TestCase
     }
 
     /**
+     * Bug: a new status code has no translation, and the buyer reads an English error in a shop of another language.
+     */
+    public function testEveryStatusCodeTextIsTranslatedInEveryLanguage(): void
+    {
+        $files = array_diff(glob(__DIR__ . '/../../../../i18n/*.csv'), glob(__DIR__ . '/../../../../i18n/en_US.csv'));
+        $this->assertCount(13, $files);
+
+        $missing = [];
+        foreach ($files as $file) {
+            $translated = array_column(array_map('str_getcsv', file($file)), 0);
+            foreach ($this->statusCodeHandler->getAllStatusCodes() as $code => $text) {
+                if (!in_array((string) $text, $translated, true)) {
+                    $missing[] = basename($file) . ' ' . $code;
+                }
+            }
+        }
+
+        $this->assertSame([], $missing);
+    }
+
+    /**
      * Test getStatusCodesByCategory method
      *
      * @return void
