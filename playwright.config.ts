@@ -14,6 +14,9 @@ config({path: ['tests/playwright/.env', 'tests/playwright/.env.local'], quiet: t
 // changes.
 const baseURL = process.env.MONEI_E2E_BASE_URL ?? 'https://magento.monei-dev-tunnel.com';
 
+// Anchored to the file name: the path of a checkout can contain "webmcp-" too.
+const WEBMCP_SPECS = /[\\/]webmcp-[^\\/]*\.spec\.ts$/;
+
 export default defineConfig({
   testDir: './tests/playwright/specs',
   fullyParallel: false,
@@ -47,7 +50,20 @@ export default defineConfig({
     video: 'off'
   },
   projects: [
-    {name: 'chromium', use: {...devices['Desktop Chrome']}},
-    {name: 'mobile', use: {...devices['Pixel 5']}}
+    {name: 'chromium', testIgnore: WEBMCP_SPECS, use: {...devices['Desktop Chrome']}},
+    {name: 'mobile', testIgnore: WEBMCP_SPECS, use: {...devices['Pixel 5']}},
+    // The MONEI checkout tools for browser agents (WebMCP): conformance with docs/checkout-tools-contract.md in
+    // MONEI/monei-js. The flag turns on `document.modelContext`, which Chromium 159 and later carry.
+    {
+      name: 'webmcp',
+      testMatch: WEBMCP_SPECS,
+      retries: 0,
+      // A checkout in developer mode, then a payment.
+      timeout: 240_000,
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: {args: ['--enable-experimental-web-platform-features']}
+      }
+    }
   ]
 });
