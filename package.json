@@ -14,14 +14,15 @@
     "prepare": "husky install",
     "commitlint": "commitlint --edit",
     "test:js": "node --test 'tests/js/*.test.mjs'",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --project=chromium --project=mobile",
     "test:e2e:ui": "playwright test --ui",
-    "test:e2e:update": "playwright test --update-snapshots"
+    "test:e2e:update": "playwright test --project=chromium --project=mobile --update-snapshots",
+    "test:e2e:webmcp": "playwright test --project=webmcp"
   },
   "devDependencies": {
     "@commitlint/cli": "^19.8.0",
     "@commitlint/config-conventional": "^19.8.0",
-    "@playwright/test": "^1.62.1",
+    "@playwright/test": "^1.65.1",
     "@prettier/plugin-xml": "^3.4.1",
     "@release-it/bumper": "^7.0.2",
     "@release-it/conventional-changelog": "^10.0.0",

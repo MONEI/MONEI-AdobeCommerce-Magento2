@@ -50,8 +50,10 @@ export async function bustStaticCache(page: Page): Promise<void> {
   });
 }
 
-export async function addProductToCart(page: Page): Promise<void> {
-  const path = process.env.MONEI_E2E_PRODUCT_PATH ?? '/joust-duffle-bag.html';
+export async function addProductToCart(
+  page: Page,
+  path = process.env.MONEI_E2E_PRODUCT_PATH ?? '/joust-duffle-bag.html'
+): Promise<void> {
   await page.goto(path);
   await page.locator('#product-addtocart-button').click();
   // Magento confirms with a message rather than a navigation.
@@ -60,8 +62,10 @@ export async function addProductToCart(page: Page): Promise<void> {
 
 /**
  * Fill the guest shipping step and continue to Review & Payments.
+ *
+ * Without a shipping method (`carrier_method`), the first one is enough.
  */
-export async function reachPaymentStep(page: Page): Promise<void> {
+export async function reachPaymentStep(page: Page, shippingMethod?: string): Promise<void> {
   await page.goto('/checkout/');
   await expect(page.locator('#customer-email')).toBeVisible({timeout: 60_000});
 
@@ -75,8 +79,9 @@ export async function reachPaymentStep(page: Page): Promise<void> {
   await page.locator('[name="country_id"]').selectOption(GUEST.country);
   await page.locator('[name="region_id"]').selectOption({label: GUEST.regionLabel});
 
-  // Rates load after the address settles; the first one is enough.
-  const rate = page.locator('.table-checkout-shipping-method input[type=radio]').first();
+  // Rates load after the address settles.
+  const rates = page.locator('.table-checkout-shipping-method');
+  const rate = rates.locator(shippingMethod ? `input[value="${shippingMethod}"]` : 'input[type=radio]').first();
   await expect(rate).toBeVisible({timeout: 30_000});
   await rate.check();
 
