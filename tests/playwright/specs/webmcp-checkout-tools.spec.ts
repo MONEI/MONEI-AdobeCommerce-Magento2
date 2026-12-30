@@ -93,6 +93,8 @@ async function openPaymentStep(page: Page): Promise<void> {
   await addProductToCart(page, fixture.productPath);
   await reachPaymentStep(page, FLAT_RATE);
   await waitForTool(page, 'monei_place_order');
+  // The step opens before its methods are drawn, and the tools report only the methods on the page.
+  await expect(page.locator('#monei_bizum')).toBeVisible({timeout: 30_000});
 }
 
 async function selectEmbeddedCard(page: Page): Promise<void> {
@@ -255,6 +257,7 @@ test('place_order after fill_card pays the test order', async ({page}) => {
   test.skip(!isHttpsStore, HTTPS_SKIP_REASON);
   setConfig({'payment/monei_card/card_input_layout': 'single'});
   await openPaymentStep(page);
+  await expect(page.locator('#monei_card')).toBeVisible({timeout: 30_000});
   expect(await callTool(page, 'monei_select_payment_method', {method: 'card'})).toHaveProperty('selected', 'card');
   await callTool(await findToolFrame(page, 'monei_card_input', 'fill_card'), 'fill_card', CARD);
   await fillCardholderName(page);
